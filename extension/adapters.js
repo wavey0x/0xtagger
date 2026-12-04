@@ -506,7 +506,7 @@ const agrees = (element, address) => {
 //       Suppliers and Activity tabs) and /account/<owner>/<number> — 2026-12-04.
 // A Dolomite account is an owner wallet and a number; only the owner is an
 // address. Each owner display is a button opening the account, labelled with
-// the whole owner, followed by a .tools span holding its copy control and one
+// the whole owner, beside a .tools span holding its copy control and one
 // Etherscan link. Table rows also carry `owner/number` in data-account. An
 // activity row between two accounts names the other owner by its bare 0x
 // prefix inside the sentence ("Debt to 0x1a8f"). The account drawer is headed
@@ -516,9 +516,16 @@ const DOLOMITE_OWNER = 'button.account-link,button.who__name';
 const DOLOMITE_HEADING = 'aside[aria-label="Account details"] .drawer__owner > a.drawer__title';
 const DOLOMITE_TARGETS = `${DOLOMITE_OWNER},${DOLOMITE_HEADING}`;
 const DOLOMITE_LABEL = /^View details for (0x[0-9a-f]{40}), account \d+$/i;
+// seen: https://wlfi.wavey.info/positions and /liquidations — 2026-12-04,
+//       later the same day. The table moved the account number into the
+//       owner's line, between the button and its tools. So the tools are
+//       read as the line's own: one owner and one .tools among its children,
+//       wherever the site puts them.
 const dolomiteExplorer = element => {
-  const tools = nativeAfter(element);
-  const links = tools?.matches('.tools') ? tools.querySelectorAll(':scope > a.explorer-link') : [];
+  const line = element.parentElement;
+  if (!line || line.querySelectorAll(`:scope > :is(${DOLOMITE_OWNER},a.drawer__title)`).length !== 1) return null;
+  const tools = line.querySelectorAll(':scope > .tools');
+  const links = tools.length === 1 ? tools[0].querySelectorAll(':scope > a.explorer-link') : [];
   return links.length === 1 ? addressLink(links[0], element.baseURI) : null;
 };
 const dolomiteOwner = element => element.matches(DOLOMITE_HEADING) ? null

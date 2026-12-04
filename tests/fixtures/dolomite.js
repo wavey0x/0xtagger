@@ -1,4 +1,5 @@
-// Dolomite Watch owner displays as served by wlfi.wavey.info, observed 2026-12-04.
+// Dolomite Watch owner displays as served by wlfi.wavey.info, observed 2026-12-04;
+// the table puts the account number between the owner and its tools.
 // An account is an owner and a number; every owner is a button that opens the
 // account, followed by its own copy control and Etherscan link.
 const short = wallet => `${wallet.slice(0, 6)}…${wallet.slice(-4)}`;
@@ -9,8 +10,8 @@ const tools = (wallet, href = `https://etherscan.io/address/${wallet}`) => `<spa
 export const dolomiteRow = (wallet, { number = '9411', label = wallet, rowOwner = wallet, text = short(wallet), href } = {}) => `
   <tr data-open="" data-account="${rowOwner}/${number}"><td class="c-account"><span class="account-line">
     <button type="button" class="account-link" aria-label="View details for ${label}, account ${number}"
-      onclick="window.openAccount('${wallet}', '${number}')">${text}</button>${tools(wallet, href)}</span>
-    <span class="account-number">#${number}</span></td>
+      onclick="window.openAccount('${wallet}', '${number}')">${text}</button>
+    <span class="account-number">#${number}</span>${tools(wallet, href)}</span></td>
   <td class="num c-health"><b class="fig">1.01</b></td>
   <td class="c-borrowed"><span class="cell-asset"><img alt="" src="/tokens/0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48.png"><span class="cell-asset__name">USDC</span></span></td></tr>`;
 
