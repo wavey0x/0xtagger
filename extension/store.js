@@ -28,13 +28,13 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
   let syncedAt = null;
   let error = null;
   let revision = 0;
+  // A write was sent to a server and its answer may never have been heard.
+  // Saved with the book's sync state, so it outlives the worker that sent it.
   let needsRefresh = false;
   let came = null;
   // A book that could not be read is never saved over: the save would write
   // over tags this worker never managed to see.
   let unreadable = false;
-  // A write left for a server, whose answer this worker may never have heard.
-  // It belongs to the book it was for, and outlives the worker that sent it.
   // What the server last said this book was, and when we last asked.
   let mark = null;
   let pulledAt = 0;
@@ -87,6 +87,23 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
   async function saveBooks() { await storage.set({ books, activeBook: active }); }
   async function saveSync() {
     if (remote) await storage.set({ [syncKey(active)]: { mark, syncedAt, pending: needsRefresh } });
+  }
+
+  // A write to a server that may already have landed is never simply sent
+  // again. The whole book is read first and the copy kept here made to say
+  // what it says, so the caller decides against what the server really holds.
+  async function reconcile() {
+    const answer = await remote.load();
+    const changes = answer.records ? difference(records, answer.records) : [];
+    if (changes.length) {
+      ({ revision } = await local.write(active, changes));
+      records = answer.records;
+    }
+    mark = answer.mark ?? mark;
+    syncedAt = now();
+    pulledAt = now();
+    needsRefresh = false;
+    await saveSync();
   }
 
   // The book being left, counted while its records are still in hand. A view
@@ -314,17 +331,7 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
       // An import that may already have landed is checked, never repeated: the
       // same reasoning as a single save, and the same machinery.
       if (remote && needsRefresh) {
-        const answer = await remote.load();
-        const changes = answer.records ? difference(records, answer.records) : [];
-        if (changes.length) {
-          ({ revision } = await local.write(active, changes));
-          records = answer.records;
-        }
-        mark = answer.mark ?? mark;
-        syncedAt = now();
-        pulledAt = now();
-        needsRefresh = false;
-        await saveSync();
+        await reconcile();
         changed();
       }
       const index = new Map(records.map(item => [recordKey(item.address, item.scope), item]));
@@ -384,17 +391,7 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
       if (unreadable) throw new Error('This address book could not be read, so nothing was saved over it.');
       // A write that may already have landed is checked, never simply repeated.
       if (remote && needsRefresh) {
-        const answer = await remote.load();
-        const changes = answer.records ? difference(records, answer.records) : [];
-        if (changes.length) {
-          ({ revision } = await local.write(started, changes));
-          records = answer.records;
-        }
-        mark = answer.mark ?? mark;
-        syncedAt = now();
-        pulledAt = now();
-        needsRefresh = false;
-        await saveSync();
+        await reconcile();
         const latest = findRecord(records, address, scope);
         if ((latest?.version || null) !== version) {
           // The book already holds what this draft asks for, so the interrupted

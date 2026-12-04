@@ -125,12 +125,5 @@ export function createRecords({ indexedDB: factory = globalThis.indexedDB, keyRa
       await settled(transaction);
       return { revision };
     },
-    // For the changes that are about books rather than about what is in them.
-    async bump() {
-      const [, meta, transaction] = await begin();
-      const revision = await bumped(meta);
-      await settled(transaction);
-      return { revision };
-    },
   };
 }

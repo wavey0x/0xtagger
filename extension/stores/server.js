@@ -70,9 +70,6 @@ export function createServerBook({ url, token, fetch: fetcher = globalThis.fetch
   }
 
   return {
-    // A write can be interrupted between leaving here and being recorded, so the
-    // store refreshes before retrying one rather than repeating it blindly.
-    uncertainWrites: true,
     put,
     // The mark is what the server last said this book was. Handing it back lets
     // the server answer "nothing changed" in a couple of hundred bytes, which
