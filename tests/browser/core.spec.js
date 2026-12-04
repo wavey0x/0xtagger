@@ -283,6 +283,30 @@ test('website-script clicks and keypresses cannot submit edits', async ({ page }
   }
 });
 
+test('a website script cannot write a draft into the open editor or save one by faking a blur', async ({ page }) => {
+  await start(page);
+  await edit(page, 1).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  // Everything a page can do to an open shadow root: reach in, set the field,
+  // announce it, then imitate focus leaving for a frame.
+  await page.evaluate(() => {
+    const overlay = [...document.querySelectorAll('[data-0xtagger-ui]')].find(node => node.shadowRoot?.querySelector('.editor'));
+    const field = overlay.shadowRoot.querySelector('.row textarea');
+    field.value = 'Scripted name';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    frame.focus();
+    window.dispatchEvent(new Event('blur'));
+  });
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => window.saves.length)).toBe(0);
+  // Nothing was typed, so a genuine click away has nothing to save either.
+  await page.locator('header').click({ position: { x: 5, y: 5 } });
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(await page.evaluate(() => window.saves.length)).toBe(0);
+});
+
 test('the address switch reveals all matching addresses without changing the draft or book, and retains the comparison through updates and saves', async ({ page }) => {
   await start(page, { records: [{ ...record, tags: ['Treasury'] }], html: `<header>Explorer</header><main>
     <a id="first" class="hash-tag" href="/address/${address}"><span>Website name</span></a>

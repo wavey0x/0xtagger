@@ -12,6 +12,13 @@ export async function createOverlay(doc, win) {
   // click handler. Let inputs and buttons act normally before stopping the
   // bubble; genuine clicks outside still reach both the editor and the site.
   shadow.addEventListener('click', event => event.stopPropagation());
+  // The root is open, so a website script can reach the editor's controls and
+  // dispatch events at them. Nothing inside hears an event no person made:
+  // otherwise a script could type a draft, or mark a tag for removal, and leave
+  // it for the next genuine click away to save.
+  for (const type of ['input', 'click', 'keydown', 'pointerdown', 'pointerup', 'dragstart', 'dragover', 'dragend']) {
+    shadow.addEventListener(type, event => { if (!event.isTrusted) event.stopImmediatePropagation(); }, true);
+  }
   await editorStyles(shadow);
   const box = doc.createElement('div');
   box.style.cssText = 'position:fixed;pointer-events:auto;display:none;';

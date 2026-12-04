@@ -162,7 +162,9 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   // leaving the browser altogether is not, so switching apps keeps the draft.
   const frame = panel.ownerDocument.defaultView;
   function blurred(event) {
-    if (event.target !== frame) return;
+    // Leaving this way saves the draft, so it answers to the same rule as
+    // Enter: a blur a website script dispatched is not anyone leaving.
+    if (!event.isTrusted || event.target !== frame) return;
     setTimeout(() => {
       if (closed) return;
       const held = panel.ownerDocument.activeElement;
