@@ -1,5 +1,5 @@
 import { parseAddress, query, usableName, UI } from './shared.js';
-import { etherscanNetwork, safeNetwork, scopeOf } from './networks.js';
+import { etherscanNetwork, explorerNetwork, safeNetwork, scopeOf } from './networks.js';
 import { addressLink, addressText, collect } from './detect.js';
 
 // An adapter describes one website to the detection kernel:
@@ -12,16 +12,21 @@ import { addressLink, addressText, collect } from './detect.js';
 //   scanRoot  optional enclosing widget whose identity must be rescanned together
 //   styles   CSS the site's own elements need while this adapter is active
 //   watch    extra attributes whose changes should trigger a rescan
+//   network  optional chain of a found display, where the site says it
+//            somewhere other than the display's own explorer link
 //
 // Everything below is data about a site. Add a website by adding an entry;
 // no core file needs to know it exists.
-const site = ({ rules, watch = [], ...adapter }) => ({
+const site = ({ rules, watch = [], network, ...adapter }) => ({
   ...adapter,
   // The controller checks this before it paints, so it travels with the
   // adapter as well as with its rules.
   allowed: rules.allowed,
   watch: [...new Set([...(rules.attributes || []), ...(rules.identifies || []), ...watch])],
-  scan: (root, { url }) => collect(root, url, rules),
+  scan: (root, { url }) => {
+    const found = collect(root, url, rules);
+    return network ? found.map(item => ({ ...item, network: network(item.element) || item.network })) : found;
+  },
 });
 
 // seen: etherscan.io/ — search `vitalik.eth`; the last result links
@@ -477,6 +482,201 @@ const styfiAdapter = site({
   },
 });
 
+// The native controls our own sit among. An edit glyph placed after a display
+// is not the site's, so walking to the display's own siblings steps over it.
+const nativeAfter = element => {
+  let next = element.nextElementSibling;
+  while (next?.matches(UI)) next = next.nextElementSibling;
+  return next;
+};
+// Whether a display's own text agrees with the wallet the evidence names: the
+// whole address, an abbreviation of it, its bare prefix, or a name. Hex that
+// disagrees is a display of some other wallet, whatever its markup says.
+const agrees = (element, address) => {
+  const shown = element.textContent.trim().toLowerCase().replace(/\s/g, '');
+  const full = parseAddress(shown);
+  if (full) return full === address;
+  const fragment = shown.match(/^(0x[0-9a-f]+)[.…]+([0-9a-f]+)$/);
+  if (fragment) return address.startsWith(fragment[1]) && address.endsWith(fragment[2]);
+  if (/^0x[0-9a-f]+$/.test(shown)) return address.startsWith(shown);
+  return !/0x[0-9a-f]/.test(shown);
+};
+
+// seen: https://wlfi.wavey.info/positions, /liquidations, /market/1 (Borrowers,
+//       Suppliers and Activity tabs) and /account/<owner>/<number> — 2026-12-04.
+// A Dolomite account is an owner wallet and a number; only the owner is an
+// address. Each owner display is a button opening the account, labelled with
+// the whole owner, followed by a .tools span holding its copy control and one
+// Etherscan link. Table rows also carry `owner/number` in data-account. An
+// activity row between two accounts names the other owner by its bare 0x
+// prefix inside the sentence ("Debt to 0x1a8f"). The account drawer is headed
+// by an Etherscan link to its owner. Markets, tokens and governance changes
+// link /token/ and /tx/ pages, which are not wallets.
+const DOLOMITE_OWNER = 'button.account-link,button.who__name';
+const DOLOMITE_HEADING = 'aside[aria-label="Account details"] .drawer__owner > a.drawer__title';
+const DOLOMITE_TARGETS = `${DOLOMITE_OWNER},${DOLOMITE_HEADING}`;
+const DOLOMITE_LABEL = /^View details for (0x[0-9a-f]{40}), account \d+$/i;
+const dolomiteExplorer = element => {
+  const tools = nativeAfter(element);
+  const links = tools?.matches('.tools') ? tools.querySelectorAll(':scope > a.explorer-link') : [];
+  return links.length === 1 ? addressLink(links[0], element.baseURI) : null;
+};
+const dolomiteOwner = element => element.matches(DOLOMITE_HEADING) ? null
+  : parseAddress(element.getAttribute('aria-label')?.match(DOLOMITE_LABEL)?.[1]);
+const dolomiteRow = element => parseAddress(element.closest('tr[data-account]')?.dataset.account.split('/')[0]);
+
+const dolomiteAdapter = site({
+  id: 'Dolomite Watch',
+  matches: url => url.hostname === 'wlfi.wavey.info',
+  subject: DOLOMITE_HEADING,
+  scanRoot: root => root.closest?.('tr[data-account],.account-line,.who,.c-what--names,.drawer__owner') || root,
+  watch: ['data-account', 'aria-label', 'aria-hidden', 'aria-busy'],
+  // Owners sit in a flex line with their tools and no width of their own. A
+  // name is bounded so a long one cannot push a row's figures out of line;
+  // a counterparty's name in an activity sentence gets less room still.
+  styles: `:is(.account-line, .who, .c-what--names) > [data-0xtagger-tag] {
+      min-width: 0;
+      max-width: 200px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .c-what--names > [data-0xtagger-tag] {
+      max-width: 140px;
+    }
+    .drawer__owner > a.drawer__title[data-0xtagger-tag] {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .drawer__owner:has(> [data-0xtagger-tag]) {
+      min-width: 0;
+    }`,
+  probe({ document }) {
+    if (document.readyState === 'loading') return { status: 'waiting' };
+    if (!document.querySelector('main') || !document.querySelector('header nav[aria-label="Screens"]')) {
+      return { status: 'stale', reason: 'dolomite-landmarks-missing' };
+    }
+    if (query(document, 'tr[data-account]').some(row => !row.querySelector('button.account-link'))) {
+      return { status: 'stale', reason: 'dolomite-account-display-changed' };
+    }
+    return { status: 'ready', network: 'eip155:1' };
+  },
+  rules: {
+    targets: DOLOMITE_TARGETS,
+    anchors: DOLOMITE_TARGETS,
+    allowed: DOLOMITE_OWNER,
+    // Label, row and Etherscan link have to agree; the kernel refuses a
+    // display whose evidence names two wallets.
+    sources: element => [dolomiteOwner(element), dolomiteExplorer(element)?.address, dolomiteRow(element)],
+    skip: element => {
+      const explorer = dolomiteExplorer(element);
+      if (explorer?.network !== 'eip155:1') return true;
+      if (element.matches(DOLOMITE_OWNER) && !dolomiteOwner(element)) return true;
+      return !agrees(element, explorer.address);
+    },
+  },
+});
+
+// seen: https://curve.yrisklabs.com/ — Markets (open one: Overview, Oracle and
+//       Loans), Loans (rows, a loan, Liquidated), crvUSD keepers, X-Chain, and
+//       a DAO vote's actions — 2026-12-04.
+// Every address the site can link is drawn the same way: a display, then a
+// copy control holding the whole address, then a link to its chain's
+// explorer. The display links to that explorer, to the borrower's loans
+// (?q=<address>) or to one loan (?loan=<chain>:<controller>:<borrower>); it
+// reads a short address, an ENS name or a contract's name. Transactions use
+// the same line with a hash, and an address on a chain without an explorer
+// gets no link at all; neither is a wallet this adapter can place.
+const YRISK_DISPLAY = 'a.address-link,a.lrow-who,.drawer-head > a.drawer-title';
+const YRISK_HEADING = '.drawer-head > a.drawer-title';
+// Explorers the site links that the shared registry does not know, with the
+// chain the site itself pairs each with (its chain table, read 2026-12-04).
+const YRISK_EXPLORERS = {
+  'explorer.arc.io': '5042', 'explorer.aurora.dev': '1313161554', 'snowtrace.io': '43114',
+  'explorer.etherlink.com': '42793', 'ftmscan.com': '250', 'explorer.harmony.one': '1666600000',
+  'explorer.inkonchain.com': '57073', 'kavascan.com': '2222', 'monadvision.com': '143',
+  'moonscan.io': '1284', 'explorer.plume.org': '98866', 'robinhoodchain.blockscout.com': '4663',
+  'explorer.tac.build': '239', 'www.oklink.com/xlayer': '196', 'zkevm.polygonscan.com': '1101',
+  'era.zksync.network': '324',
+};
+const YRISK_EXPLORER_PATH = /^(?:\/([a-z0-9-]+))?\/address\/(0x[0-9a-f]{40})\/?$/i;
+const yriskExplorer = href => {
+  let url;
+  try { url = new URL(href); }
+  catch { return null; }
+  const path = url.pathname.match(YRISK_EXPLORER_PATH);
+  if (url.protocol !== 'https:' || !path) return null;
+  const host = path[1] ? `${url.hostname}/${path[1]}` : url.hostname;
+  const chain = (!path[1] && explorerNetwork(url.hostname)?.chain) || YRISK_EXPLORERS[host];
+  return { address: parseAddress(path[2]), network: chain ? `eip155:${chain}` : undefined, host };
+};
+// The wallet a display's own href points at, by whichever of the site's three
+// shapes it takes, or nothing where the href names no wallet.
+const yriskOwnHref = element => {
+  let url;
+  try { url = new URL(element.getAttribute('href'), element.baseURI); }
+  catch { return null; }
+  if (url.origin !== new URL(element.baseURI).origin) return yriskExplorer(url.href);
+  const loan = url.searchParams.get('loan')?.split(':');
+  return { address: parseAddress(url.searchParams.get('q') || (loan?.length === 3 ? loan[2] : null)) };
+};
+const yriskLine = element => {
+  const copy = nativeAfter(element);
+  const out = copy && nativeAfter(copy);
+  if (!copy?.matches('button.copy-trigger[data-copy]') || !out?.matches('a.explorer-link[href]')) return null;
+  const explorer = yriskExplorer(out.href);
+  const copied = parseAddress(copy.dataset.copy);
+  const own = yriskOwnHref(element);
+  if (!explorer?.address || copied !== explorer.address || own?.address !== explorer.address) return null;
+  // A display linking to an explorer links to the same one as its line.
+  if (own.host && own.host !== explorer.host) return null;
+  return agrees(element, explorer.address) ? explorer : null;
+};
+
+const yriskAdapter = site({
+  id: 'yRisk',
+  matches: url => url.hostname === 'curve.yrisklabs.com',
+  source: 'yrisk:page',
+  // What the site calls an address: an ENS name, a contract or pool, a
+  // borrower's label. A short address is not a name.
+  names: element => element.textContent,
+  subject: YRISK_HEADING,
+  scanRoot: root => root.closest?.('.address-line,.act-who,.what,.drawer-head') || root,
+  watch: ['data-copy'],
+  network: element => yriskLine(element)?.network,
+  // Contract names and loan rows truncate in their own cells; the borrower
+  // column has no bound of its own, so a long name gets one there.
+  styles: `.address-line > a[data-0xtagger-tag], .act-who > a[data-0xtagger-tag], .what > a[data-0xtagger-tag] {
+      min-width: 0;
+      max-width: 220px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .drawer-head > a.drawer-title[data-0xtagger-tag] {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }`,
+  probe({ document }) {
+    if (document.readyState === 'loading') return { status: 'waiting' };
+    if (!document.querySelector('main#view') || !document.querySelector('header nav[aria-label="Screens"]')) {
+      return { status: 'stale', reason: 'yrisk-landmarks-missing' };
+    }
+    // Multichain: each display names its own chain through its explorer link.
+    return { status: 'ready' };
+  },
+  rules: {
+    targets: YRISK_DISPLAY,
+    anchors: YRISK_DISPLAY,
+    sources: element => [yriskLine(element)?.address],
+    skip: element => !yriskLine(element),
+  },
+});
+
 const genericAdapter = site({
   id: 'This site',
   matches: () => true,
@@ -491,4 +691,4 @@ const genericAdapter = site({
   },
 });
 
-export const adapters = [etherscanAdapter, safeAdapter, styfiAdapter, genericAdapter];
+export const adapters = [etherscanAdapter, safeAdapter, styfiAdapter, dolomiteAdapter, yriskAdapter, genericAdapter];

@@ -781,7 +781,7 @@ test('a record composed by hand carries no source, and an unknown source is refu
 });
 
 test('a source survives an export and the import that reads it back', async () => {
-  for (const [source, name] of [['safe:page', 'Safe'], ['styfi:page', 'stYFI']]) {
+  for (const [source, name] of [['safe:page', 'Safe'], ['styfi:page', 'stYFI'], ['yrisk:page', 'yRisk']]) {
     const { store } = harness();
     await store.init();
     await write(store, ['Treasury'], { source });

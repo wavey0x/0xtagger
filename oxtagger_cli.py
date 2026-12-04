@@ -44,6 +44,7 @@ SOURCES = {
     "safe:page": "Safe",
     "etherscan:page": "Etherscan",
     "styfi:page": "stYFI",
+    "yrisk:page": "yRisk",
     "arkham:api": "Arkham",
     "agent": "Agent",
 }
