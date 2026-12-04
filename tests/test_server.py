@@ -499,3 +499,19 @@ def test_description_limit_counts_unicode_characters_and_survives_restart(tmp_pa
         assert saved.status_code == 200
     with TestClient(create_app(database, TOKEN), headers=HEADERS) as client:
         assert client.get('/tags').json()['records'][0]['description'] == '😀' * 1024
+
+
+# The same cases tests/tags.test.js reads, so the server and the extension
+# cannot come to disagree about which tag lists a book may hold.
+@pytest.mark.parametrize('case', json.loads(
+    (__import__('pathlib').Path(__file__).parent / 'fixtures/tags.json').read_text(encoding='utf-8')),
+    ids=lambda case: case['name'])
+def test_tag_rules_match_the_extension(tmp_path, case):
+    with TestClient(create_app(tmp_path / 'book.sqlite3', TOKEN)) as client:
+        reply = client.put(f'/tags/global/{ADDRESS}', headers=HEADERS,
+                           json={'tags': case['tags'], 'version': None})
+        if case['stored'] is None:
+            assert reply.status_code == 422
+        else:
+            assert reply.status_code == 200
+            assert (reply.json()['record'] or {'tags': []})['tags'] == case['stored']

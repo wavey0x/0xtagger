@@ -73,7 +73,9 @@ export function normalizeTags(values) {
   return values.map(value => {
     if (typeof value !== 'string') throw new Error('Tags must be plain text.');
     const tag = value.trim();
-    if (!tag || tag.length > MAX_TAG_LENGTH || /[\x00-\x1f\x7f]/.test(tag)) throw new Error(`Tags must contain 1–${MAX_TAG_LENGTH} characters.`);
+    // Counted in characters, as the server counts them: a name in emoji is
+    // two UTF-16 units a character, and a book the server accepted has to load.
+    if (!tag || [...tag].length > MAX_TAG_LENGTH || /[\x00-\x1f\x7f]/.test(tag)) throw new Error(`Tags must contain 1–${MAX_TAG_LENGTH} characters.`);
     const key = tag.toLocaleLowerCase();
     if (seen.has(key)) throw new Error('Each tag in a list must be distinct.');
     seen.add(key);
