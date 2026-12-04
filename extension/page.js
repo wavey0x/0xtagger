@@ -1,6 +1,6 @@
 import { adapters } from './adapters.js';
 import { addressAt } from './detect.js';
-import { applyChange, indexBook, parseAddress, query, recordKey, normalizeScope, usableName, UI, UI_ATTRIBUTE, UNSAFE_HOST } from './shared.js';
+import { applyChange, indexBook, parseAddress, query, recordKey, normalizeScope, scanDelay, usableName, UI, UI_ATTRIBUTE, UNSAFE_HOST } from './shared.js';
 import { createEditor } from './editor.js';
 import { createOverlay } from './overlay.js';
 import { TAG_ICON } from './icons.js';
@@ -34,6 +34,8 @@ export async function createPageController({
   let stopped = false;
   let paused = false;
   let timer;
+  // What the last scan cost, in milliseconds: it paces the next one.
+  let cost = 0;
   let grace;
   let probing = false;
   let reported = false;
@@ -375,6 +377,7 @@ export async function createPageController({
   function run(force = false) {
     timer = null;
     if (stopped) return;
+    const began = win.performance.now();
     try {
       if (!probe(force)) { dirty.clear(); return; }
       const nextSurface = overlay.theme();
@@ -406,12 +409,13 @@ export async function createPageController({
       editor?.updateVisibility();
       position();
     } catch (error) { fail(error.message); }
+    finally { cost = win.performance.now() - began; }
   }
   function schedule(root = doc) {
     dirty.add(adapter?.scanRoot?.(root) || root);
     // Far more branches than this and the whole document is the cheaper scan.
     if (dirty.size > 256) { dirty.clear(); dirty.add(doc); }
-    if (!timer) timer = setTimeout(run, 40);
+    if (!timer) timer = setTimeout(run, scanDelay(cost));
   }
   const observer = new MutationObserver(changes => {
     for (const change of changes) {

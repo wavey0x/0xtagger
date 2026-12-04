@@ -23,6 +23,16 @@ export const UI = `[${UI_ATTRIBUTE}]`;
 export const UNSAFE_HOST = 'input,textarea,select,script,style,button,[role="button"],.sr-only,' +
   `[aria-hidden="true"],[contenteditable]:not([contenteditable="false"]),${UI}`;
 
+// How long a page waits before it is scanned again, given what the last scan
+// cost. A scan is cheap where a page is small or a change is local, and those
+// keep the ordinary 40ms. Where one is expensive — a long list under something
+// a site restyles on every frame — the wait grows with it, so scanning never
+// takes more than about a tenth of the page's time. A tag arriving a moment
+// later is the better trade than a page that stutters. Capped, so one very
+// slow scan cannot leave a page unannotated for long.
+const SCAN_SHARE = 10;
+export const scanDelay = cost => Math.min(1000, Math.max(40, Math.ceil(cost * (SCAN_SHARE - 1))));
+
 export function parseAddress(value) {
   return typeof value === 'string' && /^0x[0-9a-f]{40}$/i.test(value) ? value.toLowerCase() : null;
 }
