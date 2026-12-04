@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
-import { address, record, start } from '../../tests/browser/controller.js';
+import { address, record, start, tagFor } from '../../tests/browser/controller.js';
 
 test.use({ locale: 'en-US', timezoneId: 'UTC' });
 
@@ -68,6 +68,22 @@ test('render the README example with the shipped extension and sample data', asy
   await page.screenshot({ path: 'docs/images/editor.png', animations: 'disabled',
     clip: { x: from.x, y: from.y, width: to.x + to.width - from.x, height: fourthRow.y + fourthRow.height - from.y } });
   expect(errors).toEqual([]);
+});
+
+test('capture a long website name with its source hint on light and dark surfaces', async ({ page }) => {
+  await mkdir('docs/images', { recursive: true });
+  for (const theme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: theme });
+    await start(page, { records: [], html: `<style>
+      body { margin: 0; background: ${theme === 'dark' ? '#101113' : '#f6f7fa'}; color: ${theme === 'dark' ? '#fafafa' : '#111'}; font: 14px/1.5 system-ui, sans-serif; color-scheme: ${theme}; }
+      header, main { padding: 20px; } a { color: #367a9e; }
+      </style><header>Explorer</header><main><a id="offered" href="/address/${address}"><span class="hash-tag">Binance Hot Wallet Exploiter 2</span></a></main>` });
+    await tagFor(page, 'offered').click();
+    const editor = page.getByRole('dialog');
+    await expect(editor.locator('.from')).toHaveText('(from Etherscan)');
+    await page.evaluate(() => document.fonts.ready);
+    await editor.screenshot({ path: `docs/images/editor-source-${theme}.png`, animations: 'disabled' });
+  }
 });
 
 test('capture the address heading, creator row, and narrow To cell for visual review', async ({ page }) => {

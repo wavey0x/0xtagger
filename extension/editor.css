@@ -123,10 +123,9 @@ header .close { margin-left: auto; }
 .extras { display: flex; align-items: center; margin-top: 6px; }
 .extras:not(:has(> :not([hidden]))) { display: none; }
 .notice { font-size: 11px; margin: 8px 0 0; overflow-wrap: anywhere; color: var(--0xtagger-warning); }
-/* Whose words are in the field, said beside them and never saved with them.
-   It holds its width, and a long name wraps beside it rather than fighting
-   it for room. */
-.row .from { flex-shrink: 0; margin: 6px 2px 0 0; color: var(--0xtagger-muted); font-size: 10px; font-weight: 600; white-space: nowrap; }
+/* Float the source on the field's edge so it neither narrows the name nor
+   covers its text. It never becomes part of the value being saved. */
+.row .from { position: absolute; top: -7px; right: 9px; padding: 0 4px; border-radius: 3px; color: var(--0xtagger-muted); background: var(--0xtagger-panel); font-size: 10px; line-height: 12px; font-weight: 600; white-space: nowrap; pointer-events: none; }
 .notice:empty { display: none; }
 .conflict { margin-top: 8px; padding: 8px; border-radius: 7px; background: var(--0xtagger-soft); font-size: 11px; }
 .conflict p { margin: 0 0 5px; }
