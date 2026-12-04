@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
-from typing import Literal
+from typing import Annotated
 from contextlib import closing
 from urllib.parse import urlsplit
 
@@ -24,8 +24,9 @@ NETWORK = re.compile(r"eip155:([1-9][0-9]*)")
 MAX_TAGS = 32
 MAX_TAG_LENGTH = 80
 MAX_DESCRIPTION_LENGTH = 1024
-Source = Literal["safe:address-book", "safe:page", "etherscan:page", "styfi:page",
-                 "yrisk:page", "arkham:api", "agent"]
+# Any well-formed kind, as extension/shared.js accepts: a new adapter's source
+# must not need this server redeployed before its names can be saved.
+Source = Annotated[str, Field(max_length=40, pattern=r"^[a-z0-9]+(?:[:-][a-z0-9]+)*$")]
 WEB_ASSETS = {
     'book-web.js', 'book.js', 'book.css', 'ui.js', 'ui.css', 'colors.js', 'colors.css',
     'store.js', 'records.js', 'stores/server.js', 'shared.js', 'networks.js',
@@ -189,11 +190,31 @@ def create_app(database: str | Path, token: str, *, tailscale_login: str | None 
         # changed?" then costs a row, rather than the whole book over the wire.
         connection.execute("CREATE TABLE IF NOT EXISTS book (revision INTEGER NOT NULL)")
         if connection.execute("SELECT COUNT(*) FROM book").fetchone()[0] == 0:
-            connection.execute("INSERT INTO book VALUES (0)")
+            connection.execute("INSERT INTO book (revision) VALUES (0)")
+        # The count starts again in a book that is deleted and recreated, and
+        # goes back in one restored from a backup. A name of its own keeps a
+        # reader's mark for the old book from matching the new one.
+        if "id" not in {row["name"] for row in connection.execute("PRAGMA table_info(book)")}:
+            connection.execute("ALTER TABLE book ADD COLUMN id TEXT")
+        connection.execute("UPDATE book SET id = ? WHERE id IS NULL", (secrets.token_hex(8),))
     if os.name != "nt":
         database.chmod(0o600)
 
     bearer = HTTPBearer(auto_error=False)
+
+    def named_here(host: str) -> bool:
+        """Whether a request was addressed to this book by one of its own names.
+
+        A page on another site can point its own hostname at loopback and then
+        send any header it likes, the identity one included. What it cannot do
+        is make the browser name this book in `Host`.
+        """
+        if host.lower() == public.netloc.lower():
+            return True
+        try:
+            return urlsplit(f'//{host}').hostname in {'127.0.0.1', 'localhost', '::1'}
+        except ValueError:
+            return False
 
     def authenticated(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> None:
         supplied = credentials.credentials if credentials and credentials.scheme.lower() == "bearer" else ""
@@ -202,6 +223,7 @@ def create_app(database: str | Path, token: str, *, tailscale_login: str | None 
         # Explicit proxy authentication trusts this host's local processes. It
         # never becomes active just because a caller supplies a familiar header.
         if (tailscale_login and request.client and request.client.host in {'127.0.0.1', '::1'}
+                and named_here(request.headers.get('Host', ''))
                 and hmac.compare_digest(request.headers.get('Tailscale-User-Login', '').encode(), tailscale_login.encode())):
             if request.method not in {'GET', 'HEAD'} and request.headers.get('Origin') != public_origin:
                 raise HTTPException(403, 'Open this address book to make changes.')
@@ -217,17 +239,18 @@ def create_app(database: str | Path, token: str, *, tailscale_login: str | None 
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
 
-    def revision_of(connection: sqlite3.Connection) -> int:
-        return connection.execute("SELECT revision FROM book").fetchone()[0]
+    def mark_of(connection: sqlite3.Connection) -> str:
+        row = connection.execute("SELECT id, revision FROM book").fetchone()
+        return f'"{row["id"]}-{row["revision"]}"'
 
-    def bump(connection: sqlite3.Connection) -> int:
+    def bump(connection: sqlite3.Connection) -> str:
         connection.execute("UPDATE book SET revision = revision + 1")
-        return revision_of(connection)
+        return mark_of(connection)
 
     @app.get("/tags", dependencies=[Depends(authenticated)])
     def read_book(request: Request):
         with closing(connect()) as connection:
-            mark = f'"{revision_of(connection)}"'
+            mark = mark_of(connection)
             # A book that has not changed is not sent again. This is the usual
             # answer, so it is the one worth making cheap.
             if request.headers.get("if-none-match") == mark:
@@ -301,7 +324,7 @@ def create_app(database: str | Path, token: str, *, tailscale_login: str | None 
                 saved = apply(connection, address, scope, change.tags, change.source,
                               change.description if "description" in change.model_fields_set else None)
                 mark = bump(connection)
-            return JSONResponse({"record": saved}, headers={"ETag": f'"{mark}"'})
+            return JSONResponse({"record": saved}, headers={"ETag": mark})
 
         return unlocked(work)
 
@@ -339,8 +362,8 @@ def create_app(database: str | Path, token: str, *, tailscale_login: str | None 
                          for address, scope, change in changes]
                 # A batch carrying nothing changes nothing, including the
                 # number that tells every reader the book moved.
-                mark = bump(connection) if changes else revision_of(connection)
-            return JSONResponse({"records": saved}, headers={"ETag": f'"{mark}"'})
+                mark = bump(connection) if changes else mark_of(connection)
+            return JSONResponse({"records": saved}, headers={"ETag": mark})
 
         return unlocked(work)
 
@@ -394,8 +417,8 @@ def create_app(database: str | Path, token: str, *, tailscale_login: str | None 
                                     "created": current is None, "added_tags": added,
                                     "already_present_tags": already_present,
                                     "record": saved})
-                mark = bump(connection) if changed else revision_of(connection)
-            return JSONResponse({"results": results}, headers={"ETag": f'"{mark}"'})
+                mark = bump(connection) if changed else mark_of(connection)
+            return JSONResponse({"results": results}, headers={"ETag": mark})
 
         return unlocked(work)
 

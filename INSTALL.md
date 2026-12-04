@@ -89,8 +89,10 @@ they are never queued for a later upload. Closing or reloading discards that dra
 `--tailscale-login` (or `OXTAGGER_TAILSCALE_LOGIN`) trusts the identity supplied by
 the local Serve proxy and accepts only that configured login. Serve replaces
 incoming identity headers. Loopback binding keeps the backend off the network;
-this deployment still trusts the server's local processes. Browser writes also
-require the configured HTTPS origin. Without this explicit proxy configuration,
+this deployment still trusts the server's local processes. An identity is
+honoured only on a request addressed to the public URL's host or to loopback,
+so another site that points its own hostname at this machine gets nothing.
+Browser writes also require the configured HTTPS origin. Without this explicit proxy configuration,
 identity headers grant no access and API clients require the key.
 
 The installed Python package includes the UI assets. The data directory is never

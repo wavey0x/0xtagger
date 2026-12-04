@@ -17,20 +17,28 @@ def test_proxy_identity_is_explicit_and_only_trusted_from_loopback(tmp_path):
         assert client.get('/tags', headers=identity).status_code == 401
     app = create_app(tmp_path / 'proxy.sqlite3', TOKEN,
                      tailscale_login='me@example.com', public_url='https://electro.example/0xtagger/')
-    with TestClient(app, client=('127.0.0.1', 1234)) as client:
+    with TestClient(app, base_url='https://electro.example', client=('127.0.0.1', 1234)) as client:
         assert client.get('/tags', headers=identity).status_code == 200
         assert client.get('/tags').status_code == 401
         assert client.get('/tags', headers={'Tailscale-User-Login': 'someone@example.com'}).status_code == 401
         assert client.get('/tags', headers=HEADERS).status_code == 200
-    with TestClient(app, client=('100.64.0.2', 1234)) as client:
+    with TestClient(app, base_url='https://electro.example', client=('100.64.0.2', 1234)) as client:
         assert client.get('/tags', headers=identity).status_code == 401
+    # A page that points its own hostname at loopback can send the header, but
+    # the browser names that page's host, not this book's.
+    with TestClient(app, base_url='https://electro.example', client=('127.0.0.1', 1234)) as client:
+        for host in ['attacker.example', 'attacker.example:8712', 'electro.example.attacker.example', '']:
+            assert client.get('/tags', headers={**identity, 'Host': host}).status_code == 401
+        for host in ['electro.example', '127.0.0.1:8712', 'localhost:8712', '[::1]:8712']:
+            assert client.get('/tags', headers={**identity, 'Host': host}).status_code == 200
+        assert client.get('/tags', headers={**HEADERS, 'Host': 'attacker.example'}).status_code == 200
 
 
 def test_proxy_writes_require_the_browser_origin_and_keys_still_work(tmp_path):
     app = create_app(tmp_path / 'book.sqlite3', TOKEN,
                      tailscale_login='me@example.com', public_url='https://electro.example/0xtagger/')
     identity = {'Tailscale-User-Login': 'me@example.com'}
-    with TestClient(app, client=('127.0.0.1', 1234)) as client:
+    with TestClient(app, base_url='https://electro.example', client=('127.0.0.1', 1234)) as client:
         for origin in [None, 'null', 'https://other.example']:
             headers = identity | ({'Origin': origin} if origin else {})
             assert client.put(f'/tags/global/{ADDRESS}', headers=headers, json={'tags': ['Unwanted']}).status_code == 403
@@ -515,3 +523,42 @@ def test_tag_rules_match_the_extension(tmp_path, case):
         else:
             assert reply.status_code == 200
             assert (reply.json()['record'] or {'tags': []})['tags'] == case['stored']
+
+
+@pytest.mark.parametrize('case', json.loads(
+    (__import__('pathlib').Path(__file__).parent / 'fixtures/sources.json').read_text(encoding='utf-8')),
+    ids=lambda case: repr(case['source']))
+def test_source_rules_match_the_extension(book, case):
+    reply = put(book, ['Treasury'], source=case['source'])
+    assert reply.status_code == (200 if case['valid'] else 422)
+    if case['valid']:
+        assert reply.json()['record']['source'] == case['source']
+
+
+def test_a_recreated_book_never_answers_an_old_mark_as_unchanged(tmp_path):
+    path = tmp_path / 'book.sqlite3'
+    with TestClient(create_app(path, TOKEN), headers=HEADERS) as first:
+        put(first, ['Treasury'])
+        mark = first.get('/tags').headers['etag']
+    with TestClient(create_app(path, TOKEN), headers=HEADERS) as restarted:
+        assert restarted.get('/tags', headers={'If-None-Match': mark}).status_code == 304
+    path.unlink()
+    with TestClient(create_app(path, TOKEN), headers=HEADERS) as recreated:
+        put(recreated, ['Someone else'])
+        answer = recreated.get('/tags', headers={'If-None-Match': mark})
+        assert answer.status_code == 200 and answer.json()['records'][0]['tags'] == ['Someone else']
+
+
+def test_a_book_from_before_marks_had_an_id_is_given_one(tmp_path):
+    import sqlite3
+    path = tmp_path / 'book.sqlite3'
+    create_app(path, TOKEN)
+    with sqlite3.connect(path) as connection:
+        connection.execute('DROP TABLE book')
+        connection.execute('CREATE TABLE book (revision INTEGER NOT NULL)')
+        connection.execute('INSERT INTO book VALUES (7)')
+    with TestClient(create_app(path, TOKEN), headers=HEADERS) as client:
+        mark = client.get('/tags').headers['etag']
+        assert mark.endswith('-7"') and len(mark) > 6
+    with TestClient(create_app(path, TOKEN), headers=HEADERS) as client:
+        assert client.get('/tags').headers['etag'] == mark

@@ -88,12 +88,17 @@ export function normalizeTags(values) {
 // set when the record is created and never rewritten, because it describes
 // history rather than permission — a name corrected later still came from
 // wherever it came from. It ranks nothing and permits nothing.
-export const SOURCES = ['safe:address-book', 'safe:page', 'etherscan:page', 'styfi:page', 'yrisk:page', 'arkham:api',
-  'agent'];
+// The book stores any well-formed kind, not a list of the ones this build
+// happens to know: an adapter that names a new source should not need the
+// server redeployed, and a book written by a newer build still has to load.
+const SOURCE = /^[a-z0-9]+(?:[:-][a-z0-9]+)*$/;
+const MAX_SOURCE_LENGTH = 40;
 
 export function normalizeSource(value) {
   if (value === undefined || value === null || value === '') return null;
-  if (!SOURCES.includes(value)) throw new Error('That is not a source a record can carry.');
+  if (typeof value !== 'string' || value.length > MAX_SOURCE_LENGTH || !SOURCE.test(value)) {
+    throw new Error('That is not a source a record can carry.');
+  }
   return value;
 }
 
@@ -110,7 +115,8 @@ const SOURCE_NAMES = {
   'arkham:api': 'Arkham',
   agent: 'Agent',
 };
-export const sourceName = source => SOURCE_NAMES[source] || '';
+// A kind this build has no name for is shown as it is written.
+export const sourceName = source => SOURCE_NAMES[source] || source || '';
 
 // The full book can search its metadata columns too. The popup searches names
 // and addresses only, so every match is visible in its compact results.

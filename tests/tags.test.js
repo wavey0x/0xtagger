@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { normalizeTags } from '../extension/shared.js';
+import { normalizeSource, normalizeTags, sourceName, validateSnapshot } from '../extension/shared.js';
 
 // The same cases tests/test_server.py reads. A tag list the server stores and
 // the extension refuses makes the whole book unreadable here, so the two sets
@@ -14,3 +14,20 @@ for (const { name, tags, stored } of cases) {
     else assert.deepEqual(normalizeTags(tags), stored);
   });
 }
+
+const sources = JSON.parse(readFileSync(new URL('./fixtures/sources.json', import.meta.url), 'utf8'));
+
+for (const { source, valid } of sources) {
+  test(`source rules match the server: ${JSON.stringify(source)}`, () => {
+    if (valid) assert.equal(normalizeSource(source), source);
+    else assert.throws(() => normalizeSource(source));
+  });
+}
+
+test('a book carrying a source this build has never heard of still loads, and names it as written', () => {
+  const record = { address: '0x' + 'ab'.repeat(20), scope: 'global', tags: ['Treasury'], version: 'v1', source: 'some:future-source' };
+  assert.deepEqual(validateSnapshot({ records: [record] }), [record]);
+  assert.equal(sourceName('some:future-source'), 'some:future-source');
+  assert.equal(sourceName('safe:page'), 'Safe');
+  assert.equal(sourceName(undefined), '');
+});

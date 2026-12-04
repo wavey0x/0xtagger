@@ -1,0 +1,54 @@
+[
+ {
+  "source": "agent",
+  "valid": true
+ },
+ {
+  "source": "safe:address-book",
+  "valid": true
+ },
+ {
+  "source": "yrisk:page",
+  "valid": true
+ },
+ {
+  "source": "some:future-source",
+  "valid": true
+ },
+ {
+  "source": "evil.example",
+  "valid": false
+ },
+ {
+  "source": "Safe:page",
+  "valid": false
+ },
+ {
+  "source": "safe page",
+  "valid": false
+ },
+ {
+  "source": "safe:",
+  "valid": false
+ },
+ {
+  "source": ":page",
+  "valid": false
+ },
+ {
+  "source": "a--b",
+  "valid": false
+ },
+ {
+  "source": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "valid": true
+ },
+ {
+  "source": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "valid": false
+ },
+ {
+  "source": "safe:page\n",
+  "valid": false
+ }
+]
