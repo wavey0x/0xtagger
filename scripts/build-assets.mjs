@@ -2,7 +2,9 @@ import { chromium } from 'playwright';
 import { writeFile } from 'node:fs/promises';
 import { THEMED_MARK, THEMED_MARK_PLAIN, MARK_EYELET_MIN, brandMark, brandMarkPlain } from '../extension/icons.js';
 import { COLORS, THEMES } from '../extension/colors.js';
+import { testBrowserLaunchOptions } from './test-browser.mjs';
 
+const browserOptions = testBrowserLaunchOptions();
 const variables = palette => Object.entries(palette).map(([name, value]) =>
   `  --0xtagger-${name.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase())}: ${value};`).join('\n');
 // Only namespaced custom properties enter native pages; no website style changes.
@@ -28,7 +30,7 @@ await writeFile(new URL('../extension/colors.css', import.meta.url), css);
 // toolbar requires PNG, and gets the one purple that clears either toolbar.
 await writeFile(new URL('../extension/icons/mark.svg', import.meta.url), THEMED_MARK + '\n');
 await writeFile(new URL('../extension/icons/mark-plain.svg', import.meta.url), THEMED_MARK_PLAIN + '\n');
-const browser = await chromium.launch();
+const browser = await chromium.launch({ ...browserOptions, channel: 'chromium' });
 try {
   const page = await browser.newPage();
   for (const [name, color, sizes] of [['mark', COLORS.iconAccent, [16, 24, 32, 48, 128]], ['mark-idle', COLORS.iconIdle, [16, 24, 32, 48]]]) {

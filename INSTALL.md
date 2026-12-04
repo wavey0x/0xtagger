@@ -241,13 +241,13 @@ Displayed tags are part of the website's DOM and readable by that website. Crede
 ```sh
 uv sync --locked
 npm ci
-npx playwright install chromium
+npm run browser:install
 uv run pytest -q
 npm test
 npm run test:browser
 ```
 
-On Linux, use `npx playwright install --with-deps chromium`. Tests use disposable books and browser profiles. They focus on identity, data integrity, credential boundaries, and native website behavior.
+On Linux, run `npx playwright install-deps chromium` before `npm run browser:install`. The browser installer pins a patched Chrome for Testing build in the ignored `node_modules` cache and checks its download hash. Browser launches fail if it is missing; they never fall back to Playwright's older bundled Chromium. Tests use disposable books and browser profiles and navigate only to loopback fixtures and extension pages. Use an updated browser in an isolated environment for agent visits to untrusted websites.
 
 `npm run screenshots` reproduces the README examples using sample data and the actual extension. All extension colors live in `extension/colors.js`, including the light/dark palettes, accent tints, and toolbar states. After changing that palette or the mark in `extension/icons.js`, run `npm run assets` to regenerate the shared stylesheet, wordmark SVG, and toolbar PNGs, then reload the extension.
 

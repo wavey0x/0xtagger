@@ -1,10 +1,11 @@
 import { defineConfig } from '@playwright/test';
+import { testBrowserLaunchOptions } from './scripts/test-browser.mjs';
 
 export default defineConfig({
   testDir: './tests/browser', workers: 1, timeout: 30000,
   // Without this a click on an element that never appears waits for the whole
   // test budget, which reports a timeout instead of naming what was missing.
-  use: { headless: true, baseURL: 'http://127.0.0.1:8719', viewport: { width: 1200, height: 800 }, actionTimeout: 10000 },
+  use: { headless: true, channel: 'chromium', launchOptions: testBrowserLaunchOptions(), baseURL: 'http://127.0.0.1:8719', viewport: { width: 1200, height: 800 }, actionTimeout: 10000 },
   webServer: [
     // Keep-alive, because the controller suites import page.js and it pulls in
     // nine more modules at once. On HTTP/1.0 every one of them is its own

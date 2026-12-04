@@ -33,7 +33,8 @@ jobs:
           node-version: '22'
       - run: uv sync --locked
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install-deps chromium
+      - run: npm run browser:install
       - run: uv run pytest -q
       - run: npm test
       - run: npm run test:browser

@@ -3,6 +3,7 @@ import { cp, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { checksumAddress } from '../../extension/checksum.js';
+import { testBrowserLaunchOptions } from '../../scripts/test-browser.mjs';
 
 const address = '0x' + 'ab'.repeat(20);
 const local = 'http://127.0.0.1:8721';
@@ -24,6 +25,7 @@ test('installed extension: a book that works with no setup, moving it to a serve
   manifest.host_permissions = ['http://127.0.0.1/*','https://127.0.0.1/*'];
   await writeFile(path.join(extension,'manifest.json'),JSON.stringify(manifest));
   const context = await chromium.launchPersistentContext(profile, {
+    ...testBrowserLaunchOptions(),
     channel: 'chromium', headless: true, ignoreHTTPSErrors: true,
     args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`, '--ignore-certificate-errors'],
   });
@@ -445,6 +447,7 @@ test('popup finder searches, copies and adds an address in a chosen scope', asyn
   const extension = path.join(profile, 'extension');
   await cp(path.resolve('extension'), extension, { recursive: true });
   const context = await chromium.launchPersistentContext(profile, {
+    ...testBrowserLaunchOptions(),
     channel: 'chromium', headless: true,
     args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
   });
@@ -600,6 +603,7 @@ test('installed extension: a file is reviewed before it lands, and a page cannot
   manifest.host_permissions = ['http://127.0.0.1/*', 'https://127.0.0.1/*'];
   await writeFile(path.join(extension, 'manifest.json'), JSON.stringify(manifest));
   const context = await chromium.launchPersistentContext(profile, {
+    ...testBrowserLaunchOptions(),
     channel: 'chromium', headless: true, ignoreHTTPSErrors: true,
     args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`, '--ignore-certificate-errors'],
   });
@@ -809,7 +813,7 @@ test('installed extension: descriptions stay in trusted views through reads, upd
   const manifest = JSON.parse(await readFile(path.join(extension, 'manifest.json'), 'utf8'));
   manifest.host_permissions = ['http://127.0.0.1/*'];
   await writeFile(path.join(extension, 'manifest.json'), JSON.stringify(manifest));
-  const context = await chromium.launchPersistentContext(profile, { channel: 'chromium', headless: true,
+  const context = await chromium.launchPersistentContext(profile, { ...testBrowserLaunchOptions(), channel: 'chromium', headless: true,
     args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`] });
   try {
     const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
