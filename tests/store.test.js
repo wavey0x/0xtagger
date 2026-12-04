@@ -136,6 +136,44 @@ test('an unreadable device book is never presented, or saved over, as an empty o
   await assert.rejects(write(resumed, ['Anything']), /could not be read/);
 });
 
+test('an unreadable copy of a server book is rebuilt from the server, never healed as empty', async () => {
+  const kept = { address, scope: 'global', tags: ['Treasury'], version: 'v0' };
+  const { store, make, corrupt, calls } = harness({ remote: [kept] });
+  await store.init();
+  const { book } = await store.add({ name: '', storage: onServer });
+  // A row the server no longer holds, which no patch of changed records would ever replace.
+  await corrupt(book, { address: other, scope: 'global', tags: [] });
+  const resumed = make();
+  await resumed.init();
+  assert.equal(resumed.state().records.length, 0);
+  assert.match(resumed.state().error, /record/i);
+  await assert.rejects(write(resumed, ['Anything']), /could not be read/);
+
+  // The server has not changed, so a conditional pull would answer 304 and
+  // leave nothing in hand. The whole book is asked for instead.
+  await resumed.heartbeat();
+  assert.equal(calls.at(-1).headers['If-None-Match'], undefined);
+  assert.deepEqual(resumed.state().records, [kept]);
+  assert.equal(resumed.state().error, null);
+
+  // The bad row is gone, so the next restart reads the copy without help.
+  const again = make();
+  await again.init();
+  assert.deepEqual(again.state().records, [kept]);
+  assert.equal(again.state().error, null);
+});
+
+test('connecting a server from an unreadable book opens one that can be saved to', async () => {
+  const { store, make, corrupt } = harness();
+  await store.init();
+  await corrupt(store.state().activeBook, { address: other, scope: 'global', tags: [] });
+  const resumed = make();
+  await resumed.init();
+  await resumed.add({ name: '', storage: onServer });
+  await write(resumed, ['Treasury']);
+  assert.deepEqual(resumed.state().records.map(entry => entry.tags[0]), ['Treasury']);
+});
+
 test('a connect link carries the key in the fragment, which is never sent to the server', () => {
   assert.deepEqual(parseConnectLink(`${host}#key=${token}`), { url: normalizeAPI(host), token });
   assert.deepEqual(parseConnectLink(`  ${host}/#key=${token}  `), { url: normalizeAPI(host), token });

@@ -140,10 +140,15 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
       if (active !== started) return { syncedAt };
       const held = records;
       try {
-        const answer = remote ? await remote.load(mark) : await local.load(started);
+        // A copy that could not be read proves nothing about what it held, so
+        // "unchanged since your mark" is not an answer it can use: the whole
+        // book is asked for, and the copy is rebuilt from it rather than
+        // patched around whatever row refused to load.
+        const rebuild = Boolean(remote) && unreadable;
+        const answer = remote ? await remote.load(rebuild ? null : mark) : await local.load(started);
         if (active !== started) return { syncedAt };
         pulledAt = now();
-        if (remote) mark = answer.mark ?? mark;
+        if (rebuild) ({ revision } = await local.drop(started));
         // Only what differs is written, and a book that came back saying what
         // the copy already says is not news: no revision, no broadcast, no page
         // repainted for nothing.
@@ -153,6 +158,9 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
           else revision = answer.revision;
           records = answer.records;
         }
+        // Only once the copy says what the mark says: a mark kept for a write
+        // that failed would have every later pull answered "nothing changed".
+        if (remote) mark = answer.mark ?? mark;
         const healed = error !== null || unreadable;
         if (remote) { syncedAt = now(); await saveSync(); }
         error = null;
@@ -240,6 +248,7 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
       remote = candidate;
       error = null;
       needsRefresh = false;
+      unreadable = false;
       // The new book was just read to make it; reading it again proves nothing.
       records = held.filter(Boolean);
       mark = answer.mark;
