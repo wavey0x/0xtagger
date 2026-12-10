@@ -139,6 +139,28 @@ test('a reader opens the book, loses the session on reload and cannot unlock wit
   await expect(page.locator('#add-address')).toBeVisible();
 });
 
+test('hosted records live in the tab and the previous address-book cache is cleared', async ({ page }) => {
+  await page.goto(base + '/');
+  await page.evaluate(async () => {
+    const { createRecords } = await import('./records.js');
+    await createRecords().write(location.href.replace(/\/$/, ''), [{
+      scope: 'global', address: '0x' + '12'.repeat(20), tags: ['Old label'], version: 'older',
+    }]);
+    await new Promise((resolve, reject) => {
+      const request = indexedDB.open('unrelated');
+      request.onsuccess = () => { request.result.close(); resolve(); };
+      request.onerror = () => reject(request.error);
+    });
+  });
+  await unlock(page, 'test-only-reader');
+  await expect(page.locator('main')).toBeVisible();
+  const databases = () => page.evaluate(async () => (await indexedDB.databases()).map(db => db.name));
+  await expect.poll(databases).toEqual(['unrelated']);
+  await page.reload();
+  await expect(page.getByLabel('Book key')).toBeVisible();
+  expect(await databases()).toEqual(['unrelated']);
+});
+
 test('hosted book: reconnecting preserves an offline draft and protects a newer save', async ({ page }) => {
   const api = await request.newContext({ extraHTTPHeaders: key });
   const at = '0x' + '91'.repeat(20);

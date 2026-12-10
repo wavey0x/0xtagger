@@ -83,7 +83,7 @@ Keep the helper on loopback and forward a private HTTPS path to it:
 tailscale serve --bg --https=443 --set-path=/0xtagger/ http://127.0.0.1:8712
 ```
 
-Open the ordinary book URL and enter a dedicated key saved in your password manager. The hosted page holds the key in tab memory and asks again after reload. While the tab is open it can search its last snapshot through an outage. Tailscale grants control network reachability. The API checks the book key on every request for records and requires a writer key on every mutation, through every route.
+Open the ordinary book URL and enter a dedicated key saved in your password manager. The hosted page keeps the key and records in tab memory. Reloading clears both and asks for the key again. An open tab can search its last snapshot through an outage. Tailscale grants control network reachability. The API checks the book key on every request for records and requires a writer key on every mutation, through every route.
 
 ## Look an address up from the terminal
 
@@ -138,8 +138,9 @@ The same client key is used for reads and writes. The API returns 403 if a reade
 
 Exit `0` means every requested tag is present, newly added or already held.
 Exit `1` is bad input or local configuration. Exit `2` is a server, credential,
-transport, or reply failure; an unanswered write may have landed, so do not
-retry blindly. Exit `3` means the output names tags that could not be added
+transport, or reply failure. In JSON, a rejected write reports an error and
+`unconfirmed: false`. A lost or inconclusive reply reports `unconfirmed: true`
+because the write may have landed. Exit `3` means the output names tags that could not be added
 because a record is full. On a capacity refusal, the server writes none of the
 batch; the command excludes the full records and tries the rest once. A
 capacity omission is known and is never reported as an existing tag.

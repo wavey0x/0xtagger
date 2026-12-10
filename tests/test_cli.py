@@ -507,6 +507,16 @@ def test_a_repeat_run_changes_nothing(book):
     assert held(book) == before
 
 
+@pytest.mark.parametrize(('status', 'uncertain'), [(401, False), (403, False), (409, False),
+                                                  (422, False), (429, False), (503, True), (200, True)])
+def test_add_distinguishes_a_refusal_from_a_missing_confirmation(book, monkeypatch, capsys, status, uncertain):
+    monkeypatch.setattr(cli, 'request', lambda *args, **kwargs: (status, {}))
+    assert cli.add(['--json', f'{ADDRESS}=Treasury']) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result['unconfirmed'] is uncertain
+    assert result['error']
+
+
 def test_a_reply_that_confirms_nothing_is_not_a_save(book, monkeypatch, capsys):
     """Exit 2 is never a save, and an unconfirmed write is never retried."""
     def unconfirming(url, *, method='GET', token=None, body=None):
@@ -735,42 +745,44 @@ def test_the_real_transport_sends_bearer_auth_and_no_origin(monkeypatch, capsys)
 
 
 @pytest.mark.parametrize('refusal', [b'', b'<html>Authorization required</html>'])
-def test_a_non_json_401_refuses_the_key_without_retry(refusal, capsys):
+def test_non_json_auth_refusals_preserve_the_status_without_retry(refusal, capsys):
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     seen = []
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            seen.append((self.path, self.headers.get('Authorization')))
-            if self.headers.get('Authorization') == 'never-accepted':
-                status = 200
-                payload = json.dumps({'records': [
-                    {'address': ADDRESS, 'scope': 'global', 'tags': ['Treasury']}]}).encode()
-            else:
-                status, payload = 401, refusal
+        def refuse(self, status):
+            seen.append((self.command, self.path, self.headers.get('Authorization')))
             self.send_response(status)
-            self.send_header('Content-Type', 'application/json' if status == 200 else 'text/html')
-            self.send_header('Content-Length', str(len(payload)))
+            self.send_header('Content-Type', 'text/html')
+            self.send_header('Content-Length', str(len(refusal)))
             self.end_headers()
-            self.wfile.write(payload)
+            self.wfile.write(refusal)
+
+        def do_GET(self):
+            self.refuse(401)
+
+        def do_POST(self):
+            self.refuse(403)
 
         def log_message(self, *args):
             pass
 
-    httpd = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    try:
-        configure(book_url=f'http://127.0.0.1:{httpd.server_address[1]}')
-        keep_token()
-        assert cli.lookup([ADDRESS]) == 2
-    finally:
-        httpd.shutdown()
-
-    assert seen == [('/tags', f'Bearer {TOKEN}')]
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as httpd:
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            configure(book_url=f'http://127.0.0.1:{httpd.server_address[1]}')
+            keep_token()
+            assert cli.lookup([ADDRESS]) == 2
+            assert '401' in capsys.readouterr().err
+            assert cli.add(['--json', f'{ADDRESS}=Treasury']) == 2
+        finally:
+            httpd.shutdown()
+    assert seen == [(method, '/tags', f'Bearer {TOKEN}') for method in ['GET', 'POST']]
     printed = capsys.readouterr()
-    assert '401' in printed.err
+    assert json.loads(printed.out)['unconfirmed'] is False
+    assert '403' in printed.err
     assert TOKEN not in printed.out + printed.err
 
 

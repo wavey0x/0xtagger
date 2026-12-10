@@ -6,14 +6,6 @@ const url = new URL('./', location.href).href.replace(/\/$/, '');
 if (location.hash) history.replaceState(null, '', location.pathname + location.search);
 const form = document.querySelector('#unlock');
 const field = form.elements.key;
-form.hidden = false;
-if (window.isSecureContext) {
-  field.focus();
-} else {
-  field.disabled = true;
-  form.elements.open.disabled = true;
-  document.querySelector('#unlock-error').textContent = 'Open this book over HTTPS or on localhost.';
-}
 form.addEventListener('submit', async event => {
   event.preventDefault();
   if (form.elements.open.disabled) return;
@@ -30,17 +22,35 @@ form.addEventListener('submit', async event => {
   }
 });
 
+form.elements.open.disabled = true;
+form.hidden = false;
+if (window.isSecureContext) {
+  // Older hosted tabs mirrored the book to this origin. Extension storage has its own origin.
+  try {
+    const cleanup = indexedDB.deleteDatabase('0xtagger');
+    cleanup.onblocked = () => {
+      document.querySelector('#unlock-error').textContent = 'Close older address-book tabs to clear their saved copy.';
+    };
+    await new Promise((resolve, reject) => {
+      cleanup.onsuccess = resolve;
+      cleanup.onerror = () => reject(cleanup.error);
+    });
+    document.querySelector('#unlock-error').textContent = '';
+  } catch {
+    document.querySelector('#unlock-error').textContent = 'Browser storage is unavailable. Clear this site’s saved data to remove any old copy.';
+  }
+  form.elements.open.disabled = false;
+  field.focus();
+} else {
+  field.disabled = true;
+  form.elements.open.disabled = true;
+  document.querySelector('#unlock-error').textContent = 'Open this book over HTTPS or on localhost.';
+}
+
 async function openBook(token) {
-  const settings = { books: [{ id: url, name: 'Address book', storage: { kind: 'server', url, token } }], activeBook: url };
   let announce = () => {};
   const store = createStore({
-    storage: {
-      async get(keys) {
-        return structuredClone(Object.fromEntries((typeof keys === 'string' ? [keys] : keys).map(key => [key, settings[key]])));
-      },
-      async set(values) { Object.assign(settings, structuredClone(values)); },
-      async remove(keys) { for (const key of typeof keys === 'string' ? [keys] : keys) delete settings[key]; },
-    },
+    hostedBook: { url, token },
     notify: state => announce(state),
   });
 

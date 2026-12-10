@@ -17,7 +17,7 @@ const TIMEOUT = 5000;
 const BATCH_TIMEOUT = 20000;
 
 export function createServerBook({ url, token, fetch: fetcher = globalThis.fetch }) {
-  let readOnly = false;
+  let readOnly = true;
   async function request(path, { headers = {}, timeout = TIMEOUT, ...options } = {}) {
     let response;
     try {
@@ -34,9 +34,10 @@ export function createServerBook({ url, token, fetch: fetcher = globalThis.fetch
       throw new Error('That server could not be reached.');
     }
     const mark = response.headers?.get?.('ETag') || null;
-    if (response.ok || response.status === 304) {
-      const role = response.headers?.get?.('X-0xtagger-Role');
-      if (role) readOnly = role === 'reader';
+    if (!options.method && (response.ok || response.status === 304)) {
+      readOnly = response.headers?.get?.('X-0xtagger-Role') !== 'writer';
+    } else if (response.status === 401 || response.status === 403) {
+      readOnly = true;
     }
     // The book has not changed since the copy we hold, so there is no body.
     if (response.status === 304) return { unchanged: true, mark };

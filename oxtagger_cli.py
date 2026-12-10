@@ -8,6 +8,7 @@ research note ends up calling a known address unlabelled.
 """
 
 import argparse
+from http.client import HTTPException
 import json
 import os
 import re
@@ -52,6 +53,11 @@ MAX_TAG_LENGTH = 80
 MAX_DESCRIPTION_LENGTH = 1024
 MAX_TAGS = 32
 MAX_CHANGES = 5000
+
+
+def write_unconfirmed(status: int | None) -> bool:
+    """A client-error response refuses the write, even when a proxy supplies the body."""
+    return status is None or not 400 <= status < 500
 
 
 class Unavailable(Exception):
@@ -167,8 +173,7 @@ def client_key() -> str:
 # ---------------------------------------------------------------------------
 
 def request(url: str, *, method: str = "GET", token: str | None = None, body=None):
-    """Return (status, parsed body). No `Origin` is ever sent: that header is
-    the browser view's boundary, not a credential for a command to supply."""
+    """Return the HTTP status and the decoded API reply."""
     data = json.dumps(body).encode() if body is not None else None
     headers = {"Accept": "application/json"}
     if data is not None:
@@ -184,15 +189,13 @@ def request(url: str, *, method: str = "GET", token: str | None = None, body=Non
         # A refusal is an answer worth reading: a conflict carries what stands.
         try:
             return error.code, json.load(error)
-        except Exception:
-            # A proxy may answer a 401 with HTML or no body. Lookup still needs
-            # the status to know when the book requires a bearer token.
-            if error.code == 401:
-                return 401, None
+        except (ValueError, HTTPException, OSError):
+            if 400 <= error.code < 500:
+                return error.code, None
             raise Unavailable(f"the book answered {error.code}") from error
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
+    except (urllib.error.URLError, HTTPException, OSError) as error:
         raise Unavailable(f"{urlsplit(url).netloc or url} could not be reached") from error
-    except json.JSONDecodeError as error:
+    except (json.JSONDecodeError, UnicodeError) as error:
         raise Unavailable("the book returned an unreadable reply") from error
 
 
@@ -539,6 +542,7 @@ def add(argv: list[str]) -> int:
     except Unavailable as reason:
         # A lost reply may have landed. A blind retry could restore a tag
         # someone removed between the two requests.
+        status = None  # A retry may have lost its reply after the original capacity refusal.
         problem = f"book unavailable: {reason}. Whether anything was added is unknown"
 
     if problem is None:
@@ -563,7 +567,7 @@ def add(argv: list[str]) -> int:
                                          "already_present_tags": item["already_present_tags"],
                                          "reason": "tag_limit"}
                                         for item in not_added],
-                          **({"unconfirmed": True} if problem else {})}, indent=2))
+                          **({"error": problem, "unconfirmed": write_unconfirmed(status)} if problem else {})}, indent=2))
     else:
         for result in results:
             if result["added_tags"]:
@@ -621,7 +625,7 @@ def rename(argv: list[str]) -> int:
             status, body = request(book + "/tags", method="PUT", token=token,
                                    body={"changes": changes})
             if status != 200:
-                unconfirmed = status not in {401, 403, 409, 422}
+                unconfirmed = write_unconfirmed(status)
                 if status == 409:
                     raise Unavailable("saved elsewhere; nothing was renamed. Look up and review the current names")
                 raise Unavailable(f"the book answered {status}")
@@ -683,7 +687,7 @@ def describe(argv: list[str]) -> int:
             unconfirmed = True
             status, body = request(book + "/tags", method="PUT", token=token, body={"changes": [change]})
             if status != 200:
-                unconfirmed = status not in {401, 403, 409, 422}
+                unconfirmed = write_unconfirmed(status)
                 if status == 409:
                     raise Unavailable("saved elsewhere; nothing was described. Look up and review before retrying")
                 raise Unavailable(f"the book answered {status}")

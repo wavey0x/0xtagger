@@ -122,7 +122,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     get('.description summary').textContent = `${description ? 'Description' : 'Add description'} · ${scopeName(opened)}`;
     const input = get('.description textarea');
     if (input.value !== description) input.value = description;
-    input.disabled = phase !== 'idle';
+    input.disabled = phase !== 'idle' || activeState.readOnly === true;
     input.classList.toggle('dirty', descriptionDirty());
   }
   // The whole address is in the text, so selecting or reading it gives all of
@@ -293,7 +293,10 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   function guard() {
     const switched = activeState.activeBook !== book;
     updateControls();
-    get('.notice').textContent = phase === 'saved' ? '' : switched ? `You switched to ${activeState.bookName}. Close this editor and try again.` : pageNotice;
+    let notice = pageNotice;
+    if (activeState.readOnly) notice = 'This book is read-only.';
+    if (switched) notice = `You switched to ${activeState.bookName}. Close this editor and try again.`;
+    get('.notice').textContent = phase === 'saved' ? '' : notice;
     queueMicrotask(onLayout);
   }
   // Typing does no layout work of its own; only a name wrapping onto another
@@ -324,7 +327,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   function updateControls() {
     updateVisibility();
     showDescription();
-    const busy = phase !== 'idle';
+    const busy = phase !== 'idle' || activeState.readOnly === true;
     panel.querySelectorAll('.row').forEach((row, index) => {
       const item = all()[index];
       row.querySelector('textarea').disabled = busy || Boolean(item?.removed);
@@ -338,7 +341,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     // Leaving without saving, said where it can be seen while there is
     // something to lose. Escape does the same.
     get('.discard').hidden = !edited();
-    get('.discard').disabled = busy;
+    get('.discard').disabled = phase !== 'idle';
     if (get('.clear')) get('.clear').disabled = busy || !lines.some(item => !item.removed);
   }
   // A new order for the lines. Tags whose order changed within their network
@@ -489,7 +492,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   }
   let retry = null;
   async function commit(chosen, { next = false } = {}) {
-    if (closed || phase !== 'idle' || activeState.activeBook !== book || (!chosen.length && !descriptionDirty())) return;
+    if (closed || activeState.readOnly || phase !== 'idle' || activeState.activeBook !== book || (!chosen.length && !descriptionDirty())) return;
     let writes;
     try { writes = plan(chosen).map(entry => ({ ...entry, tags: normalizeTags(entry.tags) })); }
     catch (error) { get('.notice').textContent = error.message; queueMicrotask(onLayout); return; }

@@ -158,6 +158,7 @@ def create_app(database: str | Path) -> FastAPI:
         return connection
 
     with closing(connect()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
         init_keys(connection)
         connection.execute("""
             CREATE TABLE IF NOT EXISTS tags (
@@ -170,25 +171,13 @@ def create_app(database: str | Path) -> FastAPI:
                 PRIMARY KEY (address, scope)
             )
         """)
-        # A book written by an earlier build is not upgraded in place; this is
-        # a greenfield project and says so out loud rather than guessing.
-        columns = {row["name"] for row in connection.execute("PRAGMA table_info(tags)")}
-        if "source" not in columns:
-            raise RuntimeError(f"{database} was written by an older 0xtagger. Delete it and start again.")
-        # Descriptions are an optional column, so adding it loses nothing.
-        if "description" not in columns:
-            connection.execute("ALTER TABLE tags ADD COLUMN description TEXT")
-        # One number that changes whenever the book does. Asking "has anything
-        # changed?" then costs a row, rather than the whole book over the wire.
-        connection.execute("CREATE TABLE IF NOT EXISTS book (revision INTEGER NOT NULL)")
-        if connection.execute("SELECT COUNT(*) FROM book").fetchone()[0] == 0:
-            connection.execute("INSERT INTO book (revision) VALUES (0)")
-        # The count starts again in a book that is deleted and recreated, and
-        # goes back in one restored from a backup. A name of its own keeps a
-        # reader's mark for the old book from matching the new one.
-        if "id" not in {row["name"] for row in connection.execute("PRAGMA table_info(book)")}:
-            connection.execute("ALTER TABLE book ADD COLUMN id TEXT")
-        connection.execute("UPDATE book SET id = ? WHERE id IS NULL", (secrets.token_hex(8),))
+        connection.execute("CREATE TABLE IF NOT EXISTS book (revision INTEGER NOT NULL, id TEXT NOT NULL)")
+        tag_columns = {row["name"] for row in connection.execute("PRAGMA table_info(tags)")}
+        book_columns = {row["name"] for row in connection.execute("PRAGMA table_info(book)")}
+        if not {"source", "description"} <= tag_columns or not {"id", "revision"} <= book_columns:
+            raise RuntimeError(f"{database} was written by an older 0xtagger with an unsupported schema.")
+        connection.execute("INSERT INTO book (revision, id) SELECT 0, ? WHERE NOT EXISTS (SELECT 1 FROM book)",
+                           (secrets.token_hex(16),))
     if os.name != "nt":
         database.chmod(0o600)
 
@@ -223,12 +212,14 @@ def create_app(database: str | Path) -> FastAPI:
         return f'"{row["id"]}-{row["revision"]}"'
 
     def bump(connection: sqlite3.Connection) -> str:
-        connection.execute("UPDATE book SET revision = revision + 1")
+        # A restored book can reach the same revision with different contents.
+        connection.execute("UPDATE book SET revision = revision + 1, id = ?", (secrets.token_hex(16),))
         return mark_of(connection)
 
     @app.get("/tags")
     def read_book(request: Request, role: str = Depends(key_role)):
         with closing(connect()) as connection:
+            connection.execute("BEGIN")  # Read the mark and its records from the same snapshot.
             mark = mark_of(connection)
             # A book that has not changed is not sent again. This is the usual
             # answer, so it is the one worth making cheap.

@@ -363,7 +363,7 @@ function renderReview() {
   }));
   $('#confirm-import').textContent = rows.length
     ? `Import ${rows.length.toLocaleString()} name${rows.length === 1 ? '' : 's'}` : 'Nothing to import';
-  $('#confirm-import').disabled = busy || !rows.length || Boolean(pending.badScope);
+  $('#confirm-import').disabled = state.readOnly || busy || !rows.length || Boolean(pending.badScope);
   $('#review-network').setAttribute('aria-invalid', String(Boolean(pending.badScope)));
   if (pending.badScope) $('#review-summary').textContent = pending.badScope;
   pending.ready = rows;
@@ -390,7 +390,7 @@ watchPending(changes => {
 });
 $('#cancel-import').onclick = () => { showReview(false); tell(''); };
 $('#confirm-import').onclick = async () => {
-  if (!pending?.ready?.length) return;
+  if (state.readOnly || !pending?.ready?.length) return;
   const wanted = pending.ready;
   busy = true; renderReview();
   try {

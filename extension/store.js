@@ -18,9 +18,9 @@ const erase = (address, scope) => ({ address, scope, tags: [] });
 // keeps tagging working when the server cannot be reached. A write goes to the
 // server first, if there is one, and then to the copy, which stores exactly
 // what the server confirmed.
-export function createStore({ storage, fetch: fetcher, notify = () => {}, now = Date.now,
+export function createStore({ storage, hostedBook, fetch: fetcher, notify = () => {}, now = Date.now,
   uuid = () => crypto.randomUUID(), indexedDB, keyRange }) {
-  const local = createRecords({ indexedDB, keyRange, now });
+  const local = hostedBook ? null : createRecords({ indexedDB, keyRange, now });
   let books = [];
   let active = null;
   let remote = null;
@@ -86,8 +86,13 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
   const replace = (held, address, scope, record) =>
     [...held.filter(item => item.address !== address || item.scope !== scope), ...(record ? [record] : [])];
   async function saveBooks() { await storage.set({ books, activeBook: active }); }
+  // Hosted views keep their snapshot in this tab. The extension also mirrors it to disk.
+  async function cacheChanges(changes) {
+    if (local) ({ revision } = await local.write(active, changes));
+    else revision += 1;
+  }
   async function saveSync() {
-    if (remote) await storage.set({ [syncKey(active)]: { mark, syncedAt, pending: needsRefresh } });
+    if (remote && storage) await storage.set({ [syncKey(active)]: { mark, syncedAt, pending: needsRefresh } });
   }
 
   // A write to a server that may already have landed is never simply sent
@@ -97,7 +102,7 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
     const answer = await remote.load();
     const changes = answer.records ? difference(records, answer.records) : [];
     if (changes.length) {
-      ({ revision } = await local.write(active, changes));
+      await cacheChanges(changes);
       records = answer.records;
     }
     mark = answer.mark ?? mark;
@@ -138,6 +143,12 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
   }
 
   async function init() {
+    if (hostedBook) {
+      active = hostedBook.url;
+      books = [{ id: active, name: 'Address book', storage: { kind: 'server', ...hostedBook } }];
+      remote = server(books[0]);
+      return;
+    }
     const saved = await storage.get(['books', 'activeBook']);
     books = Array.isArray(saved.books) ? saved.books.filter(item => item?.id && item?.name && item?.storage?.kind) : [];
     if (!books.length) {
@@ -157,6 +168,7 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
     const promise = serial(async () => {
       if (active !== started) return { syncedAt };
       const held = records;
+      const wasReadOnly = remote?.readOnly;
       try {
         // A copy that could not be read proves nothing about what it held, so
         // "unchanged since your mark" is not an answer it can use: the whole
@@ -172,7 +184,7 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
         // repainted for nothing.
         const changes = answer.records ? difference(records, answer.records) : [];
         if (changes.length) {
-          if (remote) ({ revision } = await local.write(started, changes));
+          if (remote) await cacheChanges(changes);
           else revision = answer.revision;
           records = answer.records;
         }
@@ -180,15 +192,15 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
         // that failed would have every later pull answered "nothing changed".
         if (remote) mark = answer.mark ?? mark;
         const healed = error !== null || unreadable;
+        needsRefresh = false;
         if (remote) { syncedAt = now(); await saveSync(); }
         error = null;
-        needsRefresh = false;
         unreadable = false;
-        if (!changes.length && !healed) return { syncedAt };
+        if (!changes.length && !healed && remote?.readOnly === wasReadOnly) return { syncedAt };
       } catch (failure) {
         // A repeated failure is quiet unless records changed before a later
         // step failed, such as recording the sync metadata.
-        if (error === failure.message && records === held) return { syncedAt };
+        if (error === failure.message && records === held && remote?.readOnly === wasReadOnly) return { syncedAt };
         error = failure.message;
       }
       changed();
@@ -335,6 +347,7 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
         await reconcile();
         changed();
       }
+      requireWriter();
       const index = new Map(records.map(item => [recordKey(item.address, item.scope), item]));
       // What was reviewed was an absence: every one of these was a name the
       // book did not have. A save landing in between makes that review stale,
@@ -355,9 +368,18 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
         // against a name standing on every network as well — the copy held
         // here can be out of date, and only the server can answer both at the
         // same instant. A server already given one of them refuses the batch.
-        saved = await remote.putMany(drafts.map(draft =>
-          ({ ...draft, version: null, only_if_unnamed: true })));
-        ({ revision } = await local.write(active, saved));
+        try {
+          saved = await remote.putMany(drafts.map(draft =>
+            ({ ...draft, version: null, only_if_unnamed: true })));
+        } catch (failure) {
+          if (failure.status === 401 || failure.status === 403) {
+            needsRefresh = false;
+            await saveSync();
+            changed();
+          }
+          throw failure;
+        }
+        await cacheChanges(saved);
         needsRefresh = false;
         await saveSync();
       } else {
@@ -371,6 +393,10 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
       changed();
       return { added: wanted.length };
     });
+  }
+
+  function requireWriter() {
+    if (remote?.readOnly) throw new Error('A confirmed writer key is required to change this book.');
   }
 
   async function save(draft) {
@@ -405,12 +431,13 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
           throw conflict;
         }
       }
+      requireWriter();
       if (remote) { needsRefresh = true; await saveSync(); }
       let saved;
       try {
         if (remote) {
           saved = await remote.put({ address, scope, tags, version, source, description });
-          ({ revision } = await local.write(started, [saved || erase(address, scope)]));
+          await cacheChanges([saved || erase(address, scope)]);
         } else {
           ({ record: saved, revision } = await local.save(started, { address, scope, tags, version, source, description }));
         }
@@ -430,7 +457,7 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
           needsRefresh = false;
           if (stale) {
             records = replace(records, address, scope, current);
-            if (remote) ({ revision } = await local.write(started, [current || erase(address, scope)]));
+            if (remote) await cacheChanges([current || erase(address, scope)]);
             changed({ address, scope, record: current });
           }
           if (remote) await saveSync();
@@ -441,6 +468,7 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
         } else if (failure.status && failure.status < 500) {
           needsRefresh = false;
           if (remote) await saveSync();
+          if (failure.status === 401 || failure.status === 403) changed();
         }
         throw failure;
       }

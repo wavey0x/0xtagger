@@ -10,9 +10,9 @@ const third = '0x' + 'ef'.repeat(20);
 const host = 'http://127.0.0.1:8712';
 const token = 'test-only-secret';
 const onServer = { kind: 'server', url: host, token };
-const response = (value, status = 200, mark = null) => ({
+const response = (value, status = 200, mark = null, role = 'writer') => ({
   ok: status >= 200 && status < 300, status,
-  headers: { get: name => (name.toLowerCase() === 'etag' ? mark : null) },
+  headers: { get: name => (name.toLowerCase() === 'etag' ? mark : name.toLowerCase() === 'x-0xtagger-role' ? role : null) },
   json: async () => structuredClone(value),
 });
 
@@ -1130,4 +1130,21 @@ test('an interrupted description write is confirmed by its description, not matc
   fixture.remote()[0] = { ...fixture.remote()[0], description: 'Another edit', version: 'other' };
   await assert.rejects(store.save({ ...draft, description: 'Intended' }), { status: 409 });
   assert.equal(store.state().records[0].description, 'Another edit');
+});
+
+test('a server book requires a confirmed writer and broadcasts role changes on unchanged snapshots', async () => {
+  const notices = [];
+  const h = harness({ notify: state => notices.push(state.readOnly) });
+  await h.store.init();
+  await h.store.add({ storage: onServer });
+  const restarted = h.make();
+  await restarted.init();
+  assert.equal(restarted.state().readOnly, true);
+  notices.length = 0;
+  for (const role of ['writer', 'reader', 'unexpected', null, 'writer']) {
+    h.intercept(() => response(null, 304, '"0"', role));
+    await restarted.refresh();
+    assert.equal(restarted.state().readOnly, role !== 'writer');
+  }
+  assert.deepEqual(notices, [false, true, false]);
 });

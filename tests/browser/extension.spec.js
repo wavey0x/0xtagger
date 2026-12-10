@@ -435,6 +435,21 @@ test('installed extension: a book that works with no setup, moving it to a serve
     await pick('default');
     await expect(reopened.locator('#shown')).toContainText('Showing 250 of 301');
 
+    // Reconnect the same remote with a reader key; cached labels remain available in every view.
+    await reopened.locator('#location').click();
+    await reopened.getByRole('menuitem', { name: 'Connect to a server' }).click();
+    await reopened.locator('#connect-link').fill(`${remote}#key=test-only-reader`);
+    await reopened.locator('#connect').click();
+    await expect(reopened.locator('#server')).toBeHidden();
+    await expect(reopened.locator('#add-address')).toBeHidden();
+    await expect(reopened.locator('#import')).toBeHidden();
+    const readerPopup = await context.newPage();
+    await readerPopup.goto(`chrome-extension://${id}/popup.html`);
+    await readerPopup.locator('#lookup').fill('0x' + 'fe'.repeat(20));
+    await expect(readerPopup.locator('#lookup-status')).toContainText('No saved names');
+    await expect(readerPopup.getByRole('button', { name: 'Add tags' })).toHaveCount(0);
+    await expect(website.getByRole('button', { name: 'Edit wallet tags' })).toHaveCount(0);
+
     expect(errors).toEqual([]);
   } finally {
     await context.close(); await api.dispose(); await rm(profile,{recursive:true,force:true});

@@ -3,6 +3,7 @@ import { createStore } from './store.js';
 import { hostPermission, validateImport } from './shared.js';
 
 let sites = {};
+let editMenuVisible;
 const health = new Map();
 const store = createStore({ storage: chrome.storage.local, notify: broadcast });
 const ready = initialize();
@@ -41,7 +42,8 @@ async function initialize() {
   // is about to look at, and those are asked for by name below.
   if (!await chrome.alarms.get('sync')) await chrome.alarms.create('sync', { periodInMinutes: 5 });
   await chrome.contextMenus.removeAll();
-  chrome.contextMenus.create({ id: 'edit-tag', title: 'Tag address with 0xtagger', contexts: ['page', 'link', 'selection'] });
+  editMenuVisible = !store.state().readOnly;
+  chrome.contextMenus.create({ id: 'edit-tag', visible: editMenuVisible, title: 'Tag address with 0xtagger', contexts: ['page', 'link', 'selection'] });
   store.sync().catch(() => {});
 }
 
@@ -125,6 +127,10 @@ function pageRecord(record) {
 const pageState = state => ({ ...state, records: state.records.map(pageRecord) });
 
 function broadcast(state, change) {
+  if (editMenuVisible !== !state.readOnly) {
+    editMenuVisible = !state.readOnly;
+    chrome.contextMenus.update('edit-tag', { visible: editMenuVisible }).catch(() => {});
+  }
   // One record costs the same to send however large the book is; the whole
   // book costs the whole book, to every tab, every time.
   const message = change
@@ -194,7 +200,10 @@ async function handle(message, sender) {
     return {};
   }
   if (!view) throw new Error('Open 0xtagger to change settings.');
-  if (message.type === 'Use') return store.use(message.book);
+  if (message.type === 'Use') {
+    await store.use(message.book);
+    return store.sync();
+  }
   if (message.type === 'AddBook') {
     const where = message.storage;
     if (where?.kind === 'server') {
@@ -202,7 +211,9 @@ async function handle(message, sender) {
         throw new Error('Allow access to that server first.');
       }
     }
-    return store.add({ name: message.name, storage: where });
+    const result = await store.add({ name: message.name, storage: where });
+    if (result.opened) await store.sync();
+    return result;
   }
   if (message.type === 'Import') return store.merge(message.records, message.book);
   if (message.type === 'CopyBook') return store.copyBook(message.from, message.into);

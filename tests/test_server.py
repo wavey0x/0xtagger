@@ -374,19 +374,10 @@ def old_book(tmp_path, extra_column=''):
     return path
 
 
-def test_a_book_from_before_descriptions_gains_the_column(tmp_path):
-    path = old_book(tmp_path, ', source TEXT')
-    with TestClient(fixture_book(path), headers=HEADERS) as client:
-        records = client.get('/tags').json()['records']
-        assert records == [{'address': ADDRESS, 'scope': 'global', 'tags': ['Keep me'], 'version': 'old'}]
-        saved = client.put(f'/tags/global/{ADDRESS}', json={'tags': ['Keep me'], 'version': 'old', 'description': 'Context'})
-        assert saved.json()['record']['description'] == 'Context'
-
-
-def test_a_book_from_an_older_build_refuses_to_open(tmp_path):
-    """Greenfield: a book from before sources is not upgraded, it is named and refused."""
+@pytest.mark.parametrize('extra_column', ['', ', source TEXT'])
+def test_a_book_from_an_older_build_refuses_to_open(tmp_path, extra_column):
     import sqlite3
-    path = old_book(tmp_path)
+    path = old_book(tmp_path, extra_column)
     with pytest.raises(RuntimeError, match='older 0xtagger'):
         fixture_book(path)
     with sqlite3.connect(path) as connection:
@@ -507,16 +498,29 @@ def test_a_recreated_book_never_answers_an_old_mark_as_unchanged(tmp_path):
         assert answer.status_code == 200 and answer.json()['records'][0]['tags'] == ['Someone else']
 
 
-def test_a_book_from_before_marks_had_an_id_is_given_one(tmp_path):
+def test_restore_cannot_reuse_a_later_mark(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    path = tmp_path / 'book.sqlite3'
+    backup = tmp_path / 'backup.sqlite3'
+    with TestClient(fixture_book(path), headers=HEADERS) as client:
+        with closing(sqlite3.connect(path)) as source, closing(sqlite3.connect(backup)) as target:
+            source.backup(target)
+        put(client, ['Original'])
+        original = client.get('/tags').headers['etag']
+    with closing(sqlite3.connect(backup)) as source, closing(sqlite3.connect(path)) as target:
+        source.backup(target)
+    with TestClient(create_app(path), headers=HEADERS) as restored:
+        put(restored, ['After restore'])
+        response = restored.get('/tags', headers={'If-None-Match': original})
+        assert response.status_code == 200
+        assert response.json()['records'][0]['tags'] == ['After restore']
+        assert response.headers['etag'] != original
+
+def test_new_book_creates_the_complete_schema(tmp_path):
     import sqlite3
     path = tmp_path / 'book.sqlite3'
-    fixture_book(path)
-    with sqlite3.connect(path) as connection:
-        connection.execute('DROP TABLE book')
-        connection.execute('CREATE TABLE book (revision INTEGER NOT NULL)')
-        connection.execute('INSERT INTO book VALUES (7)')
-    with TestClient(fixture_book(path), headers=HEADERS) as client:
-        mark = client.get('/tags').headers['etag']
-        assert mark.endswith('-7"') and len(mark) > 6
-    with TestClient(fixture_book(path), headers=HEADERS) as client:
-        assert client.get('/tags').headers['etag'] == mark
+    create_app(path)
+    with sqlite3.connect(path) as db:
+        assert {row[1]: row[3] for row in db.execute('PRAGMA table_info(book)')} == {'revision': 1, 'id': 1}
+        assert db.execute('SELECT COUNT(*) FROM book').fetchone() == (1,)

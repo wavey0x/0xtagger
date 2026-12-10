@@ -220,15 +220,20 @@ export async function createPageController({
       target.nameLine = null;
       target.display = displayBox(target.element, target.address);
     }
-    if (!target.editButton?.isConnected) addEditButton(target);
+    if (state.readOnly) {
+      target.editButton?.remove();
+      target.editButton = null;
+    } else if (!target.editButton?.isConnected) addEditButton(target);
     const shown = shownOn(target);
     if (shown !== target.element) {
       target.element.removeAttribute(TAG); target.element.removeAttribute(SHORT); target.element.removeAttribute(CLIP);
     }
-    const button = target.editButton.shadowRoot.querySelector('button');
-    button.title = tag ? `${tag}\nEdit tags` : 'Edit tags';
-    if (tag) button.setAttribute('aria-description', tag);
-    else button.removeAttribute('aria-description');
+    const button = target.editButton?.shadowRoot.querySelector('button');
+    if (button) {
+      button.title = tag ? `${tag}\nEdit tags` : 'Edit tags';
+      if (tag) button.setAttribute('aria-description', tag);
+      else button.removeAttribute('aria-description');
+    }
     if (tag) {
       const trailer = adapter.subject && target.element.matches(adapter.subject)
         ? abbreviate(checksumAddress(target.address)) : null;
@@ -473,7 +478,7 @@ export async function createPageController({
   observe();
 
   async function open(target, { toggle = false, trusted = true } = {}) {
-    if (!target) return;
+    if (!target || state.readOnly) return;
     // The tag that opened the editor closes it again, as a click away would:
     // a draft is saved first, and one that cannot be stays open. Asked for
     // from the context menu, the editor already open is simply brought back.

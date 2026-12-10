@@ -35,6 +35,7 @@ const showAddressStart = input => { input.setSelectionRange(0, 0); input.scrollL
 async function edit(address, scope) {
   try {
     await editorReady;
+    if (state.readOnly) return;
     $('#home').hidden = true;
     $('#editor-host').hidden = false;
     tell('');
@@ -70,13 +71,14 @@ function renderExact(address, output) {
       group.append(resultRow(record, {
         others: record.tags.length - 1,
         scope: record.scope === 'global' ? (found.length > 1 ? 'Other networks' : 'All networks') : scopeName(record.scope),
-        action: 'Edit tags',
-        open: () => edit(address, record.scope),
+        action: state.readOnly ? '' : 'Edit tags',
+        open: state.readOnly ? null : () => edit(address, record.scope),
       }));
     }
     output.append(group);
     return;
   }
+  if (state.readOnly) return;
   // A pasted address has no reliable chain context, unlike a name read from a
   // website. The global choice is explicit before a new record is written.
   const controls = node('div', 'add-controls');
@@ -119,8 +121,8 @@ function matchedName(record, query) {
 
 function resultRow(record, { name = record.tags[0], others = 0, address = '', note = '', scope = '', action = '', open }) {
   const row = node('div', 'lookup-row');
-  const item = node('button', 'lookup-item');
-  item.type = 'button';
+  const item = node(open ? 'button' : 'div', 'lookup-item');
+  if (open) item.type = 'button';
   item.dataset.tip = name;
   const head = node('span', 'lookup-name');
   head.append(node('strong', '', name));
@@ -147,14 +149,14 @@ function resultRow(record, { name = record.tags[0], others = 0, address = '', no
     item.append(icon);
   }
   item.setAttribute('aria-label',
-    [name, note, scope, others > 0 ? `and ${others} more` : '', address, action || 'Show address details']
+    [name, note, scope, others > 0 ? `and ${others} more` : '', address, action || (open ? 'Show address details' : '')]
       .filter(Boolean).join(', '));
   item.onclick = open;
   item.onkeydown = event => {
     if (event.key === 'Escape') { event.preventDefault(); $('#lookup').focus(); }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
-      const items = [...$('#lookup-result').querySelectorAll('.lookup-item')];
+      const items = [...$('#lookup-result').querySelectorAll('button.lookup-item')];
       items[Math.max(0, Math.min(items.length - 1, items.indexOf(item) + (event.key === 'ArrowDown' ? 1 : -1)))].focus();
     }
   };
@@ -212,7 +214,7 @@ function renderFinder() {
   if (!distinct.length) {
     $('#lookup-status').textContent = 'No matches.';
     output.append(node('p', 'lookup-hint',
-      value.startsWith('0x') ? 'Paste the full address to add it' : 'No matches'));
+      !state.readOnly && value.startsWith('0x') ? 'Paste the full address to add it' : 'No matches'));
     return;
   }
   const list = node('div', 'lookup-list');
@@ -287,7 +289,7 @@ function render(next = state) {
   $('#site-toggle').dataset.tip = enabled ? 'Show the website originals again' : 'Show my tags on this website';
   // Only a website that keeps names of its own has any to bring in, and only
   // once it has been turned on. Everywhere else the row is not there at all.
-  const offers = enabled && health?.imports && health.status === 'ready';
+  const offers = !state.readOnly && enabled && health?.imports && health.status === 'ready';
   $('#import-site').hidden = !offers;
   $('#import-site').disabled = busy || siteBusy;
   if (offers) $('#import-site').textContent = `Import names from ${health.adapter}`;
@@ -346,11 +348,11 @@ $('#lookup-copy').onclick = async () => {
 };
 $('#lookup').onkeydown = event => {
   if (event.key === 'ArrowDown') {
-    const first = $('#lookup-result .lookup-item');
+    const first = $('#lookup-result button.lookup-item');
     if (first) { event.preventDefault(); first.focus(); }
   }
   if (event.key === 'Enter') {
-    const action = $('#lookup-result .lookup-item, #lookup-result .add-controls button');
+    const action = $('#lookup-result button.lookup-item, #lookup-result .add-controls button');
     if (action) { event.preventDefault(); action.click(); }
   }
   if (event.key === 'Escape' && $('#lookup').value) {
