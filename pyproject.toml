@@ -24,7 +24,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-py-modules = ["server", "oxtagger_cli"]
+py-modules = ["server", "oxtagger_cli", "book_keys"]
 packages = ["oxtagger_ui"]
 include-package-data = false
 

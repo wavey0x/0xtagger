@@ -1,12 +1,6 @@
 """One command for the book: serve it, look up, name, or describe an address.
 
-Dispatch is standard-library only and the server is imported inside `serve`
-alone, because a lookup is the frequent operation and must not pay for a web
-framework it never uses.
-
-`lookup` makes a keyless GET and retries once with the configured token only
-on 401. Writes present the bearer token `write_token()` resolves. `add`
-appends names; `rename` corrects a primary name using the record's version.
+All API requests present the locally configured reader or writer key.
 
 A book that cannot be read is reported as unavailable and never as an address
 having no tag. Those are different answers and conflating them is how a
@@ -24,7 +18,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 PROG = "0xtagger"
-COMMANDS = ("serve", "lookup", "add", "rename", "describe")
+COMMANDS = ("serve", "keys", "lookup", "add", "rename", "describe")
 TIMEOUT = 10
 ADDRESS = re.compile(r"0x[0-9a-f]{40}", re.IGNORECASE)
 CHAIN = re.compile(r"[1-9][0-9]{0,19}")
@@ -116,6 +110,10 @@ def book_url() -> str:
         raise Unconfigured(
             f'no book configured. Put {{"book_url": "https://…"}} in '
             f"{config_home() / 'config.json'}, or set OXTAGGER_BOOK_URL")
+    return validated_book_url(raw)
+
+
+def validated_book_url(raw: str) -> str:
     raw = str(raw).rstrip("/")
     try:
         parts = urlsplit(raw)
@@ -141,24 +139,19 @@ def book_url() -> str:
     raise Unconfigured(f"{raw} is not https, or http on loopback")
 
 
-def configured_token() -> str | None:
-    """The book's bearer token, if configured. Never printed or logged.
-
-    A missing file is fine for a keyless read. A present file must meet the
-    same permission and content rules whether a lookup or write needs it.
-    """
-    supplied = os.environ.get("OXTAGGER_TOKEN")
-    if supplied and supplied.strip():
-        return supplied.strip()
-    path = config_home() / "token"
+def client_key() -> str:
+    credentials = os.environ.get("CREDENTIALS_DIRECTORY")
+    path = Path(credentials) / "0xtagger-key" if credentials else config_home() / "key"
     try:
         mode = path.stat().st_mode
-    except FileNotFoundError:
-        return None
+    except FileNotFoundError as error:
+        raise Unconfigured(f"Put the book key in {path}.") from error
     except OSError as error:
         raise Unconfigured(f"cannot read {path}: {error.strerror}") from error
-    # The same refusal ssh makes of a private key, for the same reason.
-    if os.name != "nt" and mode & 0o077:
+    # systemd may grant the service user read access with a POSIX ACL; stat
+    # exposes its read mask as a group bit on a root-owned credential.
+    forbidden = 0o037 if credentials else 0o077
+    if os.name != "nt" and mode & forbidden:
         raise Unconfigured(f"{path} is readable by others; chmod 600 it")
     try:
         token = path.read_text(encoding="utf-8").strip()
@@ -166,15 +159,6 @@ def configured_token() -> str | None:
         raise Unconfigured(f"cannot read {path}") from error
     if not token:
         raise Unconfigured(f"{path} is empty")
-    return token
-
-
-def write_token() -> str:
-    """The token a write must present, resolved internally rather than passed
-    as an argument. The browser view's `Origin` is not a CLI credential."""
-    token = configured_token()
-    if token is None:
-        raise Unconfigured(f"writing needs the book's token in {config_home() / 'token'}")
     return token
 
 
@@ -213,14 +197,7 @@ def request(url: str, *, method: str = "GET", token: str | None = None, body=Non
 
 
 def records_of(url: str) -> list:
-    """Read once without a token; on 401 alone, retry once with one if set."""
-    status, body = request(url + "/tags")
-    if status == 401:
-        token = configured_token()
-        if token is None:
-            raise Unavailable("the book requires a token; set OXTAGGER_TOKEN "
-                              f"or put it in {config_home() / 'token'}")
-        status, body = request(url + "/tags", token=token)
+    status, body = request(url + "/tags", token=client_key())
     if status != 200:
         raise Unavailable(f"the book answered {status}")
     records = body.get("records") if isinstance(body, dict) else None
@@ -529,7 +506,7 @@ def add(argv: list[str]) -> int:
         return 0
 
     try:
-        book, token = book_url(), write_token()
+        book, token = book_url(), client_key()
     except Unconfigured as reason:
         sys.exit(f"{PROG}: {reason}")
 
@@ -621,7 +598,7 @@ def rename(argv: list[str]) -> int:
 
     unconfirmed = False
     try:
-        book, token = book_url(), write_token()
+        book, token = book_url(), client_key()
         records = {(record["address"], record["scope"]): record
                    for record in records_of(book)}
         changes = []
@@ -692,7 +669,7 @@ def describe(argv: list[str]) -> int:
     scope = f"eip155:{args.chain}" if args.chain else "global"
     unconfirmed = False
     try:
-        book, token = book_url(), write_token()
+        book, token = book_url(), client_key()
         current = next((record for record in records_of(book)
                         if record["address"] == address and record["scope"] == scope), None)
         if current is None:
@@ -741,6 +718,7 @@ def describe(argv: list[str]) -> int:
 
 USAGE = f"""usage: {PROG} <command> [options]
 
+  keys     create, list or revoke named API keys locally
   serve    run the address book
   lookup   what your book calls an Ethereum address
   add      record a name your work established
@@ -757,6 +735,9 @@ def main() -> int:
         print(USAGE, end="")
         return 0
     name, rest = argv[0], argv[1:]
+    if name == "keys":
+        from book_keys import main as manage_keys
+        return manage_keys(rest)
     if name == "serve":
         # The only import of the web framework, and only when serving.
         from server import main as run_server

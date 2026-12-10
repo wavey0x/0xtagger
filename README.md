@@ -39,10 +39,14 @@ Run a server, with Python 3.10+ and [uv](https://docs.astral.sh/uv/getting-start
 uv run 0xtagger serve
 ```
 
-Open the address book menu → **Connect to a server**, then paste the link the server prints.
+In a second terminal, issue a writer key for the extension. Paste the private link into **Connect to a server** in the address book menu.
+
+```sh
+uv run 0xtagger keys create extension --role writer --connect-url http://127.0.0.1:8712
+```
 
 For a private browser view of that same book, [serve it through Tailscale](INSTALL.md#browse-privately-through-tailscale).
-Your Tailscale identity opens it directly, with no key in the bookmark.
+Open the book URL and enter a separate reader or writer key. Each named key can be revoked independently.
 
 ![The compact translucent editor adding a tag directly to a transfer list](docs/images/editor.png)
 

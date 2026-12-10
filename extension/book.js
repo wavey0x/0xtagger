@@ -42,6 +42,8 @@ function render(next = state) {
   if (next.activeBook !== state.activeBook) $('#search').value = '';
   state = next;
   picker(state);
+  $('#add-address').hidden = Boolean(state.readOnly);
+  $('#import').hidden = Boolean(state.readOnly);
   $('#location').disabled = busy;
   // Only a book kept somewhere else can be out of date with what it holds.
   $('#refresh').hidden = state.bookKind !== 'server';
@@ -73,6 +75,7 @@ function render(next = state) {
   search();
 }
 async function edit(address, scope = 'global') {
+  if (state.readOnly) return;
   if (editor && !(await editor.leave())) return;
   if (editor) return;
   editor = createEditor(shadow, { address, scope, state, modal: true, descriptions: true,
@@ -87,7 +90,12 @@ function bookRow(record) {
   const open = row.querySelector('.record');
   open.querySelector('strong').textContent = record.tags.join(' · ');
   open.dataset.tip = displayAddress; open.setAttribute('aria-label', `Edit tags for ${displayAddress}`);
-  open.onclick = () => edit(record.address, record.scope);
+  if (state.readOnly) {
+    const label = document.createElement('strong');
+    label.textContent = record.tags.join(' · ');
+    label.title = record.description || displayAddress;
+    open.replaceWith(label);
+  } else open.onclick = () => edit(record.address, record.scope);
   row.querySelector('.address-full').textContent = displayAddress;
   row.querySelector('.address-short').textContent = `${displayAddress.slice(0, 8)}…${displayAddress.slice(-4)}`;
   row.querySelector('.address-cell').setAttribute('aria-label', displayAddress);
@@ -124,13 +132,13 @@ function search() {
   $('#empty').hidden = Boolean(matches.length);
   $('#empty p').textContent = state.records.length ? 'No matching tags or addresses.' : 'No addresses tagged yet.';
   // A search that found nothing is not the moment to explain importing.
-  $('#empty-hint').hidden = Boolean(state.records.length);
+  $('#empty-hint').hidden = state.readOnly || Boolean(state.records.length);
   // A book that opens with nothing in it, beside the one left behind holding
   // something, offers to carry those names over — here, where the emptiness
   // is, rather than in a dialog that has to be answered. It waits, it never
   // interrupts, and it goes when either half stops being true, so there is no
   // dismissal to remember and nothing to nag with.
-  const carry = !state.records.length && state.cameFrom?.count ? state.cameFrom : null;
+  const carry = !state.readOnly && !state.records.length && state.cameFrom?.count ? state.cameFrom : null;
   $('#copy-in').hidden = Boolean(state.records.length) || !carry;
   if (carry) {
     const many = carry.count;
@@ -251,7 +259,7 @@ $('#import-file').onchange = event => {
 // drag carrying files is answered. Enter and leave fire once per element the
 // pointer crosses, so they are counted rather than trusted one at a time.
 let carried = 0;
-const carriesFile = event => [...(event.dataTransfer?.types || [])].includes('Files');
+const carriesFile = event => !state.readOnly && [...(event.dataTransfer?.types || [])].includes('Files');
 const showDrop = on => { carried = on ? carried : 0; $('#drop').hidden = !on; };
 addEventListener('dragenter', event => { if (carriesFile(event)) { carried += 1; showDrop(true); } });
 // Without this the browser leaves the page and opens the file on its own.
@@ -290,6 +298,7 @@ function showReview(on) {
   if (!on) { pending = null; readPending().catch(tell); }
 }
 function review(records, { unnamed = 0, what = '' } = {}) {
+  if (state.readOnly) return;
   // A file that named a network for nothing lands everywhere, and the network
   // is shown rather than asked about. Offering to change it is only honest
   // where the file itself said nothing either way.

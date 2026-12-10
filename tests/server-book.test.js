@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServerBook } from '../extension/stores/server.js';
 
-test('a hosted browser keeps the subpath and sends no invented bearer credential', async () => {
+test('a hosted browser keeps the subpath and submits its own key', async () => {
   const requests = [];
   let denied = false;
-  const book = createServerBook({ url: 'https://electro.example/0xtagger',
+  const book = createServerBook({ url: 'https://electro.example/0xtagger', token: 'test-only-token',
     fetch: async (url, options) => {
       requests.push({ url, ...options });
       return new Response(JSON.stringify(denied ? { detail: 'Not allowed' } : { records: [] }), { status: denied ? 401 : 200 });
@@ -13,9 +13,9 @@ test('a hosted browser keeps the subpath and sends no invented bearer credential
   });
   assert.deepEqual((await book.load()).records, []);
   assert.equal(requests[0].url, 'https://electro.example/0xtagger/tags');
-  assert.equal(requests[0].headers.Authorization, undefined);
+  assert.equal(requests[0].headers.Authorization, 'Bearer test-only-token');
   denied = true;
-  await assert.rejects(book.load(), /Tailscale identity/);
+  await assert.rejects(book.load(), /rejected the access key/);
 });
 
 test('server confirmations include an explicitly requested description', async () => {

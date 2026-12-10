@@ -12,7 +12,7 @@ cd 0xtagger
 uv run 0xtagger serve
 ```
 
-The first run creates `~/.local/share/0xtagger/tags.sqlite3` and a random access token in `token.txt`. The helper listens on `http://127.0.0.1:8712`. Leave it running or start the same command through your operating system's login-service facility.
+The first run creates `~/.local/share/0xtagger/tags.sqlite3` with no keys. The helper listens on `http://127.0.0.1:8712`. Leave it running or start the same command through your operating system's login-service facility.
 
 Without uv:
 
@@ -41,7 +41,7 @@ An inline editor shows its Save scope beside the button. New tags default to **A
 A book on a server can be reached from more than one device. Run the helper on your machine, or on a remote one behind an HTTPS reverse proxy:
 
 ```sh
-uv run 0xtagger serve --public-url https://tags.example.com
+uv run 0xtagger serve
 ```
 
 For example, configure Caddy to forward to the helper's loopback listener:
@@ -52,9 +52,22 @@ tags.example.com {
 }
 ```
 
-Use a reachable hostname and valid certificate. If serving under a path, pass the full base URL to `--public-url` and strip that path at the proxy. Requests reject redirects, so use the API's final URL.
+Use a reachable hostname and valid certificate. If serving under a path, strip the path prefix at the proxy. Requests reject redirects, so use the API's final URL.
 
-The helper prints one line. In either view, open the address book menu, choose **Connect to a server**, and paste it. The book is named for where it is kept — **Local server** for one on this machine, the hostname otherwise — and can be renamed in its own row afterwards. A server that is already one of your books opens rather than being added twice. The key travels in the link's fragment, which your browser never sends to the server, and the field is cleared as soon as it has been used. Keep the line private.
+### Issue and revoke keys
+
+Run key administration locally as the account that owns the book. For a custom installation, pass `--data-dir DIRECTORY` immediately after `keys`.
+
+```sh
+0xtagger keys create my-extension --role writer --connect-url https://tags.example.com
+0xtagger keys create investigator --role reader
+0xtagger keys list
+0xtagger keys revoke investigator
+```
+
+Creation prints the secret once, as a raw key or a private connection link. Deliver it directly to its client. Listing shows names and roles. Revocation takes effect on the next request. Each reader can download the entire book, including descriptions. Writers can also add, edit, import and delete records. Key administration requires local database access.
+
+For the extension, open the address book menu, choose **Connect to a server**, and paste it. The book is named for where it is kept — **Local server** for one on this machine, the hostname otherwise — and can be renamed in its own row afterwards. A server that is already one of your books opens rather than being added twice. The key travels in the link's fragment, which your browser never sends to the server, and the field is cleared as soon as it has been used. Keep the line private.
 
 Connecting and copying are separate: a book opens as it is. If it is empty and the previous book was not, its empty view offers to copy those addresses. The copy is the same single transaction a file import gets.
 
@@ -64,45 +77,18 @@ For a book kept on a server, sync is a read-only snapshot pull, asked for where 
 
 ## Browse privately through Tailscale
 
-The helper also ships the same book page and editor for an ordinary browser.
-This view opens the server's one book: search, add/edit/remove tags, and import/export.
-It uses your Tailscale identity, so its bookmark contains no access key.
-
-On the server, explicitly allow your Tailscale login and keep the helper bound to loopback:
+Keep the helper on loopback and forward a private HTTPS path to it:
 
 ```sh
-uv run 0xtagger serve --public-url https://machine.your-tailnet.ts.net/0xtagger/ \
-  --tailscale-login you@example.com
 tailscale serve --bg --https=443 --set-path=/0xtagger/ http://127.0.0.1:8712
 ```
 
-Use the actual machine name and login from your tailnet. Open the plain HTTPS URL
-while connected to Tailscale. Serve strips the mount prefix before forwarding;
-the UI and API share an origin, and CORS stays disabled. Keep Funnel off.
-The extension continues to use the private connection link and its stored API key.
-
-An open browser page keeps its saved tags if the server becomes unreachable.
-It checks again when connectivity returns, when you return to the tab, and once
-a minute while visible. Failed edits stay in the open editor for you to retry;
-they are never queued for a later upload. Closing or reloading discards that draft.
-
-`--tailscale-login` (or `OXTAGGER_TAILSCALE_LOGIN`) trusts the identity supplied by
-the local Serve proxy and accepts only that configured login. Serve replaces
-incoming identity headers. Loopback binding keeps the backend off the network;
-this deployment still trusts the server's local processes. An identity is
-honoured only on a request addressed to the public URL's host or to loopback,
-so another site that points its own hostname at this machine gets nothing.
-Browser writes also require the configured HTTPS origin. Without this explicit proxy configuration,
-identity headers grant no access and API clients require the key.
-
-The installed Python package includes the UI assets. The data directory is never
-served. See [Tailscale Serve identity headers](https://tailscale.com/docs/features/tailscale-serve#identity-headers).
+Open the ordinary book URL and enter a dedicated key saved in your password manager. The hosted page holds the key in tab memory and asks again after reload. While the tab is open it can search its last snapshot through an outage. Tailscale grants control network reachability. The API checks the book key on every request for records and requires a writer key on every mutation, through every route.
 
 ## Look an address up from the terminal
 
 `0xtagger lookup` prints what your own book calls an address and writes nothing.
-It reads without a key first, then retries once with the book's token only if
-the book answers `401`.
+Reads require a reader or writer key.
 
 ```sh
 0xtagger lookup 0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984
@@ -122,12 +108,7 @@ echo '{"book_url": "https://machine.your-tailnet.ts.net/0xtagger"}' > ~/.config/
 
 There is no default book: a book is personal, and the URL belongs on the
 machine rather than in the checkout. `OXTAGGER_BOOK_URL` overrides the file.
-Remote books must be HTTPS; `http://` is accepted only on loopback. The
-[Tailscale view](#browse-privately-through-tailscale) supplies your identity,
-so its reads stay keyless. For a book that requires a token, set
-`OXTAGGER_TOKEN` or keep it in `~/.config/0xtagger/token` as described below.
-The command reads it internally. If the book cannot be read, lookup reports
-it as unavailable — never as an address having no tag.
+Remote books require HTTPS. Install the client's issued key in `~/.config/0xtagger/key` (mode 0600). For a systemd service use `LoadCredential=0xtagger-key:/path/to/private/key`. When systemd supplies a credentials directory the CLI reads the key there. It sends the key directly to the configured API over HTTPS and refuses redirects.
 
 ## Record a name from the terminal
 
@@ -153,18 +134,7 @@ record exists, a chain addition creates a more specific record that becomes the
 displayed name on that chain. `Agent` is recorded as the source only
 when a new record is created; an existing record keeps its original source.
 
-Writing presents the book's own token, read from `~/.config/0xtagger/token`:
-
-```sh
-install -m 600 /dev/null ~/.config/0xtagger/token   # then paste the token in
-```
-
-That is the same token `token.txt` holds on the server and the extension keeps
-privately, so rotating it means updating the server, this file, and the
-extension's connection. The command reads it internally and never accepts it as
-an argument or prints it; a token file others can read is refused. The browser
-view's Tailscale identity and `Origin` rules stay a browser boundary — a
-command does not supply those for itself, and writes send no `Origin` header.
+The same client key is used for reads and writes. The API returns 403 if a reader requests a change.
 
 Exit `0` means every requested tag is present, newly added or already held.
 Exit `1` is bad input or local configuration. Exit `2` is a server, credential,
@@ -226,11 +196,11 @@ Choose a different port or data directory:
 uv run 0xtagger serve --port 8713 --data-dir /path/to/book
 ```
 
-`OXTAGGER_DATA_DIR` sets the directory, and `OXTAGGER_TOKEN` supplies a token instead of `token.txt`. Restart the helper after changing its token and update that connection in the popup. Keep credentials and books outside the checkout.
+`OXTAGGER_DATA_DIR` sets the default directory for both `serve` and `keys`. Keep the book and client key files outside the checkout.
 
 In the browser, records live in the extension's IndexedDB database, keyed by book, network scope and address; the books themselves — their names, where each is kept, and any access keys — live in extension storage restricted to trusted contexts. The `unlimitedStorage` permission is what keeps that database exempt from being evicted under storage pressure, so do not remove it as redundant.
 
-**Export book** on the full-page view downloads the selected book's records without credentials. For a complete server backup, stop the helper and copy `tags.sqlite3` and `token.txt`. Restore them to that installation's data directory before restarting. Switching APIs does not transfer or merge data.
+**Export book** on the full-page view downloads the selected book's records without credentials. For a complete server backup, stop the helper and copy `tags.sqlite3`, which includes the key verifiers. Restoring an older snapshot also restores its key permissions: review the key list and revocations before reopening access. Restore the database to that installation's data directory before restarting. Switching APIs does not transfer or merge data.
 
 ## Updates and privacy
 

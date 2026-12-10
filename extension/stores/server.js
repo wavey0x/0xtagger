@@ -17,6 +17,7 @@ const TIMEOUT = 5000;
 const BATCH_TIMEOUT = 20000;
 
 export function createServerBook({ url, token, fetch: fetcher = globalThis.fetch }) {
+  let readOnly = false;
   async function request(path, { headers = {}, timeout = TIMEOUT, ...options } = {}) {
     let response;
     try {
@@ -33,15 +34,17 @@ export function createServerBook({ url, token, fetch: fetcher = globalThis.fetch
       throw new Error('That server could not be reached.');
     }
     const mark = response.headers?.get?.('ETag') || null;
+    if (response.ok || response.status === 304) {
+      const role = response.headers?.get?.('X-0xtagger-Role');
+      if (role) readOnly = role === 'reader';
+    }
     // The book has not changed since the copy we hold, so there is no body.
     if (response.status === 304) return { unchanged: true, mark };
     let body;
     try { body = await response.json(); }
     catch { throw new Error('That server returned an unreadable reply.'); }
     if (!response.ok) {
-      const error = new Error(response.status === 401 ? (token
-        ? 'That server rejected the access key. Paste its link again.'
-        : 'Your Tailscale identity was not allowed to open this address book.') :
+      const error = new Error(response.status === 401 ? 'That server rejected the access key.' :
         typeof body.detail === 'string' ? body.detail : 'That server rejected the request.');
       error.status = response.status;
       if (response.status === 409) {
@@ -70,6 +73,7 @@ export function createServerBook({ url, token, fetch: fetcher = globalThis.fetch
   }
 
   return {
+    get readOnly() { return readOnly; },
     put,
     // The mark is what the server last said this book was. Handing it back lets
     // the server answer "nothing changed" in a couple of hundred bytes, which

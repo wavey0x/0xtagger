@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from server import create_app
+from fixture_book import fixture_book
 import uvicorn
 
 parser = argparse.ArgumentParser()
@@ -23,8 +23,7 @@ with tempfile.TemporaryDirectory(prefix='0xtagger-test-') as directory:
     if args.web:
         from fastapi import FastAPI
         app = FastAPI()
-        app.mount('/0xtagger', create_app(root / 'book.sqlite3', 'test-only-token',
-                  tailscale_login='test@example.com', public_url=f'http://127.0.0.1:{args.port}/0xtagger/'))
+        app.mount('/0xtagger', fixture_book(root / 'book.sqlite3'))
     else:
-        app = create_app(root / 'book.sqlite3', 'test-only-token')
+        app = fixture_book(root / 'book.sqlite3')
     uvicorn.run(app, host='127.0.0.1', port=args.port, access_log=False, proxy_headers=False, **options)

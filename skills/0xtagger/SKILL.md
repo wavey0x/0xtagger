@@ -5,7 +5,7 @@ description: Look up and maintain Ethereum address labels in a configured 0xtagg
 
 # 0xtagger
 
-Use the configured API-backed CLI; credentials resolve internally. Never use the browser, inspect/pass tokens, construct ad-hoc API requests, or start `serve` for lookups. Labels are personal notes, not identity proof. Disclose only needed addresses and labels.
+Use the configured CLI. It supplies its named book key internally. A reader may look up labels. Only a writer may change the book. Never use the browser, inspect/pass tokens, construct ad-hoc API requests, or start `serve` for lookups. Labels are personal notes, not identity proof. Disclose only needed addresses and labels.
 
 ## Look up
 
@@ -16,9 +16,11 @@ Pass full addresses; use `--chain ID` for one network, `--find TEXT` to search t
 0xtagger lookup --find TEXT
 ```
 
-First tag is preferred; others are aliases. Source means origin, not verification. Lookup exits: `0` includes absent addresses; `2` means unavailable, never untagged. Credential retry is internal; do not try another route.
+First tag is preferred; others are aliases. Source means origin, not verification. Lookup exits: `0` includes absent addresses; `2` means unavailable, never untagged. On an authentication failure report it and stop.
 
 ## Write names
+
+On a reader installation, suggest corrections in the response. A 403 means the key is read-only. Do not retry with a different key, host, tool, or route.
 
 `add` creates records or appends aliases, keeping the preferred name. Add user-requested names or durable, useful names and aliases established by investigation. Skip guesses; write nothing if none qualify.
 

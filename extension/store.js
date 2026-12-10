@@ -65,6 +65,7 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
     return {
       books: books.map(item => ({ id: item.id, name: item.name, kind: item.storage.kind,
         where: item.storage.kind === 'server' ? new URL(item.storage.url).hostname : 'On this device' })),
+      readOnly: remote?.readOnly === true,
       activeBook: active, bookName: current?.name || '', bookKind: current?.storage.kind || 'device',
       // Only while it is still a book, and never the one being looked at.
       cameFrom: came && came.id !== active && entry(came.id)
@@ -227,7 +228,7 @@ export function createStore({ storage, fetch: fetcher, notify = () => {}, now = 
   // Making a book is the only moment its storage is chosen.
   async function add({ name, storage: where }) {
     if (!where || (where.kind !== 'device' && where.kind !== 'server')) throw new Error('Choose where to keep this book.');
-    if (where.kind === 'server' && (!where.url || !where.token)) throw new Error('Paste the link your server printed.');
+    if (where.kind === 'server' && (!where.url || !where.token)) throw new Error('Paste the private connection link for this book.');
     const outcome = await serial(async () => {
       // A server already in the books is one to open, not one to add again —
       // asked here, inside the queue, because two views asking at once would

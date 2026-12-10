@@ -98,3 +98,7 @@ tr:last-child td { border-bottom: 0; }
 
 /* Offered where the emptiness is, and only while it lasts. */
 #copy-in { display: block; margin: 10px auto 0; font-size: 12px; }
+
+#unlock { width: min(360px, calc(100% - 40px)); margin: 12vh auto 0; padding: 20px; }
+#unlock label { display: block; margin: 16px 0 4px; }
+#unlock input { width: 100%; margin-bottom: 12px; }

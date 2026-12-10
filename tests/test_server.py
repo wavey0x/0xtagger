@@ -4,92 +4,68 @@ import json
 from fastapi.testclient import TestClient
 import pytest
 
-from server import create_app, load_token
+from book_keys import main as keys
+from fixture_book import fixture_book
+from server import create_app
 
 ADDRESS = '0x' + 'ab' * 20
 TOKEN = 'test-only-token'
 HEADERS = {'Authorization': f'Bearer {TOKEN}'}
 
 
-def test_proxy_identity_is_explicit_and_only_trusted_from_loopback(tmp_path):
-    identity = {'Tailscale-User-Login': 'me@example.com'}
-    with TestClient(create_app(tmp_path / 'key.sqlite3', TOKEN), client=('127.0.0.1', 1234)) as client:
-        assert client.get('/tags', headers=identity).status_code == 401
-    app = create_app(tmp_path / 'proxy.sqlite3', TOKEN,
-                     tailscale_login='me@example.com', public_url='https://electro.example/0xtagger/')
-    with TestClient(app, base_url='https://electro.example', client=('127.0.0.1', 1234)) as client:
-        assert client.get('/tags', headers=identity).status_code == 200
-        assert client.get('/tags').status_code == 401
-        assert client.get('/tags', headers={'Tailscale-User-Login': 'someone@example.com'}).status_code == 401
-        assert client.get('/tags', headers=HEADERS).status_code == 200
-    with TestClient(app, base_url='https://electro.example', client=('100.64.0.2', 1234)) as client:
-        assert client.get('/tags', headers=identity).status_code == 401
-    # A page that points its own hostname at loopback can send the header, but
-    # the browser names that page's host, not this book's.
-    with TestClient(app, base_url='https://electro.example', client=('127.0.0.1', 1234)) as client:
-        for host in ['attacker.example', 'attacker.example:8712', 'electro.example.attacker.example', '']:
-            assert client.get('/tags', headers={**identity, 'Host': host}).status_code == 401
-        for host in ['electro.example', '127.0.0.1:8712', 'localhost:8712', '[::1]:8712']:
-            assert client.get('/tags', headers={**identity, 'Host': host}).status_code == 200
-        assert client.get('/tags', headers={**HEADERS, 'Host': 'attacker.example'}).status_code == 200
-
-
-def test_proxy_writes_require_the_browser_origin_and_keys_still_work(tmp_path):
-    app = create_app(tmp_path / 'book.sqlite3', TOKEN,
-                     tailscale_login='me@example.com', public_url='https://electro.example/0xtagger/')
-    identity = {'Tailscale-User-Login': 'me@example.com'}
-    with TestClient(app, base_url='https://electro.example', client=('127.0.0.1', 1234)) as client:
-        for origin in [None, 'null', 'https://other.example']:
-            headers = identity | ({'Origin': origin} if origin else {})
-            assert client.put(f'/tags/global/{ADDRESS}', headers=headers, json={'tags': ['Unwanted']}).status_code == 403
-            assert client.post('/tags', headers=headers, json={'additions': [
-                addition(tags=['Unwanted'])]}).status_code == 403
-        assert client.get('/tags', headers=identity).json()['records'] == []
-        saved = client.put(f'/tags/global/{ADDRESS}', headers=identity | {'Origin': 'https://electro.example'},
-                           json={'tags': ['Mine'], 'version': None})
-        assert saved.status_code == 200
-        assert client.put(f'/tags/global/{ADDRESS}', headers=HEADERS,
-                          json={'tags': ['From the extension'], 'version': saved.json()['record']['version']}).status_code == 200
-        assert client.post('/tags', headers=HEADERS,
-                           json={'additions': [addition(tags=['From the CLI'])]}).status_code == 200
-        preflight = client.options('/tags', headers={'Origin': 'https://other.example',
-                                   'Access-Control-Request-Method': 'PUT'})
-        assert 'access-control-allow-origin' not in preflight.headers
+def test_live_key_lifecycle_and_write_roles(tmp_path, capsys):
+    path = tmp_path / 'tags.sqlite3'
+    client = TestClient(create_app(path))
+    def manage(*args):
+        keys(['--data-dir', str(tmp_path), *args])
+        return capsys.readouterr().out.strip()
+    reader = manage('create', 'claw', '--role', 'reader')
+    writer = manage('create', 'extension', '--role', 'writer')
+    assert reader != writer and len(reader) >= 42
+    assert manage('list').splitlines() == ['claw\treader', 'extension\twriter']
+    assert all(key.encode() not in path.read_bytes() for key in [reader, writer])
+    with pytest.raises(SystemExit):
+        manage('create', 'claw', '--role', 'writer')
+    identity = {'Tailscale-User-Login': 'owner', 'Origin': 'https://book.example'}
+    headers = dict(identity, Authorization=f'Bearer {reader}')
+    write = {'tags': ['Scoped'], 'version': None}
+    routes = [('put', f'/tags/global/{ADDRESS}', write),
+              ('put', '/tags', {'changes': [dict(write, scope='global', address=ADDRESS)]}),
+              ('post', '/tags', {'additions': [addition(tags=['Scoped'])]})]
+    for method, route, body in routes:
+        call = getattr(client, method)
+        assert call(route, headers=identity, json=body).status_code == 401
+        assert call(route, headers=headers, json=body).status_code == 403
+    snapshot = client.get('/tags', headers=headers)
+    assert snapshot.headers['X-0xtagger-Role'] == 'reader' and snapshot.json() == {'records': []}
+    owner = {'Authorization': f'Bearer {writer}'}
+    assert client.put(routes[0][1], headers=owner, json=write).status_code == 200
+    assert client.get('/tags', headers=headers).json()['records'][0]['tags'] == ['Scoped']
+    manage('revoke', 'claw')
+    assert client.get('/tags', headers=headers).status_code == 401
+    assert client.get('/tags', headers=owner).status_code == 200
+    assert client.get('/tags', headers=identity).status_code == 401
 
 
 def test_hosted_ui_ships_its_assets_but_no_private_or_extension_files(tmp_path):
     from server import WEB_ASSETS
-    with TestClient(create_app(tmp_path / 'tags.sqlite3', TOKEN), headers=HEADERS) as client:
+    with TestClient(fixture_book(tmp_path / 'tags.sqlite3'), headers=HEADERS) as client:
         page = client.get('/')
         assert page.status_code == 200 and 'book-web.js' in page.text and TOKEN not in page.text
         for asset in WEB_ASSETS:
             assert client.get('/' + asset).status_code == 200, asset
         for path in ['tags.sqlite3', 'token.txt', 'server.py', 'manifest.json', 'background.js', 'book-extension.js', '../server.py']:
             assert client.get('/' + path).status_code == 404, path
-    # The checks above carry the key, which is how an unauthenticated asset
-    # went unnoticed: a caller with none could read every file the page needs
-    # and learn from the reply what was listening.
-    with TestClient(create_app(tmp_path / 'closed.sqlite3', TOKEN)) as nobody:
-        assert nobody.get('/').status_code == 401
+    with TestClient(create_app(tmp_path / 'closed.sqlite3')) as nobody:
+        assert nobody.get('/').status_code == 200
+        assert nobody.get('/tags').status_code == 401
         for asset in WEB_ASSETS:
-            assert nobody.get('/' + asset).status_code == 401, asset
-
-
-def test_proxy_mode_requires_a_loopback_bind_and_explicit_browser_url(tmp_path, monkeypatch):
-    import server
-    with pytest.raises(ValueError, match='browser-facing'):
-        create_app(tmp_path / 'book.sqlite3', TOKEN, tailscale_login='me@example.com')
-    for url in ['http://electro.example/', 'https://name:password@electro.example/', 'https://electro.example/#key=secret']:
-        with pytest.raises(ValueError, match='browser-facing'):
-            create_app(tmp_path / 'book.sqlite3', TOKEN, tailscale_login='me@example.com', public_url=url)
-    monkeypatch.setattr('sys.argv', ['0xtagger', '--host', '0.0.0.0', '--tailscale-login', 'me@example.com'])
-    with pytest.raises(SystemExit):
-        server.main()
+            assert nobody.get('/' + asset).status_code == 200
 
 
 @pytest.fixture
 def book(tmp_path):
-    return TestClient(create_app(tmp_path / 'book.sqlite3', TOKEN), headers=HEADERS)
+    return TestClient(fixture_book(tmp_path / 'book.sqlite3'), headers=HEADERS)
 
 
 def put(book, tags, version=None, scope='global', address=ADDRESS, source=None):
@@ -237,7 +213,7 @@ def test_a_book_that_has_not_changed_is_not_sent_again(book):
 
 
 def test_every_operation_requires_token(tmp_path):
-    with TestClient(create_app(tmp_path / 'book.sqlite3', TOKEN)) as client:
+    with TestClient(fixture_book(tmp_path / 'book.sqlite3')) as client:
         for headers in [{}, {'Authorization': 'Bearer wrong'}, {'Authorization': 'Basic nope'}]:
             assert client.get('/tags', headers=headers).status_code == 401
             assert client.put(f'/tags/global/{ADDRESS}', json={'tags': ['Private']}, headers=headers).status_code == 401
@@ -288,33 +264,15 @@ def test_write_requires_an_explicit_conflict_token(book):
 
 def test_restart_and_independent_installations(tmp_path):
     local_path, remote_path = tmp_path / 'local.sqlite3', tmp_path / 'remote.sqlite3'
-    local = TestClient(create_app(local_path, TOKEN), headers=HEADERS)
+    local = TestClient(fixture_book(local_path), headers=HEADERS)
     saved = put(local, ['Local only']).json()['record']
-    remote = TestClient(create_app(remote_path, TOKEN), headers=HEADERS)
+    remote = TestClient(fixture_book(remote_path), headers=HEADERS)
     assert remote.get('/tags').json() == {'records': []}
     put(remote, ['Remote only'])
     for _ in range(3):
         remote.get('/tags'); local.get('/tags')
     assert local.get('/tags').json()['records'] == [saved]
-    assert TestClient(create_app(local_path, TOKEN), headers=HEADERS).get('/tags').json()['records'] == [saved]
-
-
-def test_token_created_once_with_private_file(tmp_path, monkeypatch):
-    monkeypatch.delenv('OXTAGGER_TOKEN', raising=False)
-    first = load_token(tmp_path)
-    assert len(first) >= 32 and load_token(tmp_path) == first
-    assert (tmp_path / 'token.txt').stat().st_mode & 0o777 == 0o600
-
-
-def test_connect_link_carries_the_key_in_the_fragment():
-    """The extension reads the key from the fragment, which is never sent to us."""
-    from server import connect_link
-
-    link = connect_link("http://127.0.0.1:8712/", "sk-example")
-    assert link == "http://127.0.0.1:8712#key=sk-example"
-    base, _, fragment = link.partition("#")
-    assert "sk-example" not in base, "a key in the path or query would reach the server"
-    assert fragment == "key=sk-example"
+    assert TestClient(fixture_book(local_path), headers=HEADERS).get('/tags').json()['records'] == [saved]
 
 
 def test_a_source_is_settled_when_a_record_is_created(book):
@@ -418,7 +376,7 @@ def old_book(tmp_path, extra_column=''):
 
 def test_a_book_from_before_descriptions_gains_the_column(tmp_path):
     path = old_book(tmp_path, ', source TEXT')
-    with TestClient(create_app(path, TOKEN), headers=HEADERS) as client:
+    with TestClient(fixture_book(path), headers=HEADERS) as client:
         records = client.get('/tags').json()['records']
         assert records == [{'address': ADDRESS, 'scope': 'global', 'tags': ['Keep me'], 'version': 'old'}]
         saved = client.put(f'/tags/global/{ADDRESS}', json={'tags': ['Keep me'], 'version': 'old', 'description': 'Context'})
@@ -430,7 +388,7 @@ def test_a_book_from_an_older_build_refuses_to_open(tmp_path):
     import sqlite3
     path = old_book(tmp_path)
     with pytest.raises(RuntimeError, match='older 0xtagger'):
-        create_app(path, TOKEN)
+        fixture_book(path)
     with sqlite3.connect(path) as connection:
         assert connection.execute('SELECT tags_json FROM tags').fetchone()[0] == '["Keep me"]'
 
@@ -500,12 +458,12 @@ def test_invalid_description_rejects_the_entire_batch(book, description):
 
 def test_description_limit_counts_unicode_characters_and_survives_restart(tmp_path):
     database = tmp_path / 'book.sqlite3'
-    with TestClient(create_app(database, TOKEN), headers=HEADERS) as client:
+    with TestClient(fixture_book(database), headers=HEADERS) as client:
         saved = client.put(f'/tags/global/{ADDRESS}', json={
             'tags': ['Wallet'], 'version': None, 'description': '😀' * 1024,
         })
         assert saved.status_code == 200
-    with TestClient(create_app(database, TOKEN), headers=HEADERS) as client:
+    with TestClient(fixture_book(database), headers=HEADERS) as client:
         assert client.get('/tags').json()['records'][0]['description'] == '😀' * 1024
 
 
@@ -515,7 +473,7 @@ def test_description_limit_counts_unicode_characters_and_survives_restart(tmp_pa
     (__import__('pathlib').Path(__file__).parent / 'fixtures/tags.json').read_text(encoding='utf-8')),
     ids=lambda case: case['name'])
 def test_tag_rules_match_the_extension(tmp_path, case):
-    with TestClient(create_app(tmp_path / 'book.sqlite3', TOKEN)) as client:
+    with TestClient(fixture_book(tmp_path / 'book.sqlite3')) as client:
         reply = client.put(f'/tags/global/{ADDRESS}', headers=HEADERS,
                            json={'tags': case['tags'], 'version': None})
         if case['stored'] is None:
@@ -537,13 +495,13 @@ def test_source_rules_match_the_extension(book, case):
 
 def test_a_recreated_book_never_answers_an_old_mark_as_unchanged(tmp_path):
     path = tmp_path / 'book.sqlite3'
-    with TestClient(create_app(path, TOKEN), headers=HEADERS) as first:
+    with TestClient(fixture_book(path), headers=HEADERS) as first:
         put(first, ['Treasury'])
         mark = first.get('/tags').headers['etag']
-    with TestClient(create_app(path, TOKEN), headers=HEADERS) as restarted:
+    with TestClient(fixture_book(path), headers=HEADERS) as restarted:
         assert restarted.get('/tags', headers={'If-None-Match': mark}).status_code == 304
     path.unlink()
-    with TestClient(create_app(path, TOKEN), headers=HEADERS) as recreated:
+    with TestClient(fixture_book(path), headers=HEADERS) as recreated:
         put(recreated, ['Someone else'])
         answer = recreated.get('/tags', headers={'If-None-Match': mark})
         assert answer.status_code == 200 and answer.json()['records'][0]['tags'] == ['Someone else']
@@ -552,13 +510,13 @@ def test_a_recreated_book_never_answers_an_old_mark_as_unchanged(tmp_path):
 def test_a_book_from_before_marks_had_an_id_is_given_one(tmp_path):
     import sqlite3
     path = tmp_path / 'book.sqlite3'
-    create_app(path, TOKEN)
+    fixture_book(path)
     with sqlite3.connect(path) as connection:
         connection.execute('DROP TABLE book')
         connection.execute('CREATE TABLE book (revision INTEGER NOT NULL)')
         connection.execute('INSERT INTO book VALUES (7)')
-    with TestClient(create_app(path, TOKEN), headers=HEADERS) as client:
+    with TestClient(fixture_book(path), headers=HEADERS) as client:
         mark = client.get('/tags').headers['etag']
         assert mark.endswith('-7"') and len(mark) > 6
-    with TestClient(create_app(path, TOKEN), headers=HEADERS) as client:
+    with TestClient(fixture_book(path), headers=HEADERS) as client:
         assert client.get('/tags').headers['etag'] == mark

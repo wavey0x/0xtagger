@@ -246,10 +246,10 @@ export function connectForm({ container, created, busy, error, visible = () => {
   container.innerHTML = `<header class="view-heading"><h2>Connect a server</h2><button type="button" class="quiet icon" data-cancel aria-label="Close">\u00d7</button></header>
     <form id="connect-book" novalidate>
       <label for="connect-link">Server link</label>
-      <input id="connect-link" type="text" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="http://127.0.0.1:8712#key=\u2026">
+      <input id="connect-link" type="password" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="http://127.0.0.1:8712#key=\u2026">
       <p id="server-error" class="message" role="alert"></p>
       <details class="setup-note"><summary>Need a link?</summary>
-        <p class="muted">Run <code>uv run 0xtagger</code> and copy the line it prints.</p></details>
+        <p class="muted">Ask the book owner for a connection link issued for this extension.</p></details>
       <footer class="form-actions"><button type="button" class="quiet" data-cancel>Cancel</button><button id="connect" type="submit" class="primary">Connect</button></footer>
     </form>`;
   const get = selector => container.querySelector(selector);

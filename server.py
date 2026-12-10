@@ -1,7 +1,6 @@
-"""One authenticated address book, one SQLite table, one process."""
+"""An API-key-authenticated SQLite address book."""
 
 import argparse
-import hmac
 from importlib.resources import files
 import json
 import os
@@ -11,7 +10,7 @@ import secrets
 import sqlite3
 from typing import Annotated
 from contextlib import closing
-from urllib.parse import urlsplit
+from book_keys import data_directory, digest, init_keys
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -149,15 +148,7 @@ def record(row: sqlite3.Row | None) -> dict | None:
     }
 
 
-def create_app(database: str | Path, token: str, *, tailscale_login: str | None = None,
-               public_url: str | None = None) -> FastAPI:
-    if not token:
-        raise ValueError("An access token is required.")
-    public = urlsplit(public_url or '')
-    if tailscale_login and (not public.hostname or public.username or public.password or public.query or public.fragment
-            or not (public.scheme == 'https' or public.scheme == 'http' and public.hostname in {'127.0.0.1', 'localhost', '::1'})):
-        raise ValueError('Tailscale identity requires the browser-facing public URL.')
-    public_origin = f'{public.scheme}://{public.netloc}'
+def create_app(database: str | Path) -> FastAPI:
     database = Path(database)
     database.parent.mkdir(parents=True, exist_ok=True)
 
@@ -167,6 +158,7 @@ def create_app(database: str | Path, token: str, *, tailscale_login: str | None 
         return connection
 
     with closing(connect()) as connection, connection:
+        init_keys(connection)
         connection.execute("""
             CREATE TABLE IF NOT EXISTS tags (
                 address TEXT NOT NULL,
@@ -202,33 +194,18 @@ def create_app(database: str | Path, token: str, *, tailscale_login: str | None 
 
     bearer = HTTPBearer(auto_error=False)
 
-    def named_here(host: str) -> bool:
-        """Whether a request was addressed to this book by one of its own names.
+    def key_role(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> str:
+        if credentials:
+            with closing(connect()) as connection:
+                row = connection.execute("SELECT role FROM api_keys WHERE digest = ?",
+                                         (digest(credentials.credentials),)).fetchone()
+            if row:
+                return row["role"]
+        raise HTTPException(401, "A valid book key is required.", headers={"WWW-Authenticate": "Bearer"})
 
-        A page on another site can point its own hostname at loopback and then
-        send any header it likes, the identity one included. What it cannot do
-        is make the browser name this book in `Host`.
-        """
-        if host.lower() == public.netloc.lower():
-            return True
-        try:
-            return urlsplit(f'//{host}').hostname in {'127.0.0.1', 'localhost', '::1'}
-        except ValueError:
-            return False
-
-    def authenticated(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> None:
-        supplied = credentials.credentials if credentials and credentials.scheme.lower() == "bearer" else ""
-        if hmac.compare_digest(supplied.encode(), token.encode()):
-            return
-        # Explicit proxy authentication trusts this host's local processes. It
-        # never becomes active just because a caller supplies a familiar header.
-        if (tailscale_login and request.client and request.client.host in {'127.0.0.1', '::1'}
-                and named_here(request.headers.get('Host', ''))
-                and hmac.compare_digest(request.headers.get('Tailscale-User-Login', '').encode(), tailscale_login.encode())):
-            if request.method not in {'GET', 'HEAD'} and request.headers.get('Origin') != public_origin:
-                raise HTTPException(403, 'Open this address book to make changes.')
-            return
-        raise HTTPException(401, "Access to this address book was not allowed.", headers={"WWW-Authenticate": "Bearer"})
+    def require_writer(role: str = Depends(key_role)) -> None:
+        if role != "writer":
+            raise HTTPException(403, "This key has read-only access.")
 
     app = FastAPI(title="0xtagger", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -237,6 +214,8 @@ def create_app(database: str | Path, token: str, *, tailscale_login: str | None 
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         return response
 
     def mark_of(connection: sqlite3.Connection) -> str:
@@ -247,16 +226,16 @@ def create_app(database: str | Path, token: str, *, tailscale_login: str | None 
         connection.execute("UPDATE book SET revision = revision + 1")
         return mark_of(connection)
 
-    @app.get("/tags", dependencies=[Depends(authenticated)])
-    def read_book(request: Request):
+    @app.get("/tags")
+    def read_book(request: Request, role: str = Depends(key_role)):
         with closing(connect()) as connection:
             mark = mark_of(connection)
             # A book that has not changed is not sent again. This is the usual
             # answer, so it is the one worth making cheap.
             if request.headers.get("if-none-match") == mark:
-                return Response(status_code=304, headers={"ETag": mark})
+                return Response(status_code=304, headers={"ETag": mark, "X-0xtagger-Role": role})
             rows = connection.execute("SELECT * FROM tags ORDER BY scope, address").fetchall()
-        return JSONResponse({"records": [record(row) for row in rows]}, headers={"ETag": mark})
+        return JSONResponse({"records": [record(row) for row in rows]}, headers={"ETag": mark, "X-0xtagger-Role": role})
 
     def apply(connection: sqlite3.Connection, address: str, scope: str,
               tags: list[str], source_on_create: str | None, description: str | None = None) -> dict | None:
@@ -308,7 +287,7 @@ def create_app(database: str | Path, token: str, *, tailscale_login: str | None 
                 raise HTTPException(503, "The book is busy. Refresh and try again.") from error
             raise
 
-    @app.put("/tags/{scope}/{address}", dependencies=[Depends(authenticated)])
+    @app.put("/tags/{scope}/{address}", dependencies=[Depends(require_writer)])
     def replace_list(scope: str, address: str, change: TagWrite):
         address, scope = address_key(address), scope_key(scope)
 
@@ -330,7 +309,7 @@ def create_app(database: str | Path, token: str, *, tailscale_login: str | None 
 
     # A file carried in is one decision, so it is one transaction: either the
     # whole batch lands or none of it does, and either way it is one round trip.
-    @app.put("/tags", dependencies=[Depends(authenticated)])
+    @app.put("/tags", dependencies=[Depends(require_writer)])
     def replace_many(write: BookWrite):
         changes = [(address_key(change.address), scope_key(change.scope), change) for change in write.changes]
         seen = set()
@@ -367,7 +346,7 @@ def create_app(database: str | Path, token: str, *, tailscale_login: str | None 
 
         return unlocked(work)
 
-    @app.post("/tags", dependencies=[Depends(authenticated)])
+    @app.post("/tags", dependencies=[Depends(require_writer)])
     def add_many(write: BookAdd):
         """Add labels without replacing any already held at the same scope."""
         additions = [(address_key(item.address), scope_key(item.scope), item)
@@ -424,15 +403,13 @@ def create_app(database: str | Path, token: str, *, tailscale_login: str | None 
 
     assets = files('oxtagger_ui')
 
-    @app.get('/', dependencies=[Depends(authenticated)])
+    @app.get('/')
     def read_ui():
         html = assets.joinpath('book.html').read_text().replace('book-extension.js', 'book-web.js')
         return HTMLResponse(html)
 
-    # The page above is refused without identity, so its own files are too.
-    # Anything else would let a caller with no business here confirm what is
-    # listening, which is the whole of what an unauthenticated reply tells them.
-    @app.get('/{asset:path}', dependencies=[Depends(authenticated)])
+    # Only the sign-in shell and its explicit static dependencies are public.
+    @app.get('/{asset:path}')
     def read_asset(asset: str):
         if asset not in WEB_ASSETS:
             raise HTTPException(404)
@@ -441,53 +418,14 @@ def create_app(database: str | Path, token: str, *, tailscale_login: str | None 
     return app
 
 
-def load_token(directory: Path) -> str:
-    configured = os.environ.get("OXTAGGER_TOKEN")
-    if configured:
-        return configured
-    path = directory / "token.txt"
-    try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        pass
-    else:
-        with os.fdopen(descriptor, "w") as handle:
-            handle.write(secrets.token_urlsafe(32) + "\n")
-    token = path.read_text().strip()
-    if not token:
-        raise ValueError("token.txt is empty; supply a valid access token.")
-    return token
-
-
-def connect_link(base: str, token: str) -> str:
-    """The one line a person pastes into the extension."""
-    return f"{base.rstrip('/')}#key={token}"
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8712)
-    parser.add_argument("--data-dir", type=Path,
-                        default=Path(os.environ.get("OXTAGGER_DATA_DIR", Path.home() / ".local/share/0xtagger")))
-    parser.add_argument("--public-url", help="HTTPS base URL when hosted behind a reverse proxy")
-    parser.add_argument("--tailscale-login", default=os.environ.get('OXTAGGER_TAILSCALE_LOGIN'),
-                        help="Accept this Tailscale user from a local Serve proxy")
+    parser.add_argument("--data-dir", type=Path, default=data_directory())
     args = parser.parse_args()
-    if args.tailscale_login and args.host not in {'127.0.0.1', '::1'}:
-        parser.error('Tailscale proxy authentication requires a loopback bind address.')
-    args.data_dir.mkdir(parents=True, exist_ok=True)
-    if os.name != "nt":
-        args.data_dir.chmod(0o700)
-    token = load_token(args.data_dir)
-    app = create_app(args.data_dir / "tags.sqlite3", token,
-                     tailscale_login=args.tailscale_login, public_url=args.public_url)
-    base = args.public_url or f"http://127.0.0.1:{args.port}"
-    # One line to paste. The key rides in the fragment, which a browser never
-    # sends to a server, so the link cannot carry it back out over the wire.
-    print("0xtagger is ready. Paste this link into the extension:", flush=True)
-    print(connect_link(base, token), flush=True)
-    print(f"Keep it private. Book: {args.data_dir / 'tags.sqlite3'}", flush=True)
+    args.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    app = create_app(args.data_dir / "tags.sqlite3")
     uvicorn.run(app, host=args.host, port=args.port, access_log=False, proxy_headers=False)
 
 

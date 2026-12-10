@@ -21,7 +21,7 @@ def elsewhere(tmp_path, monkeypatch):
     """No test may read this machine's real book, config or token."""
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'config'))
     monkeypatch.delenv('OXTAGGER_BOOK_URL', raising=False)
-    monkeypatch.delenv('OXTAGGER_TOKEN', raising=False)
+    monkeypatch.delenv('CREDENTIALS_DIRECTORY', raising=False)
 
 
 def configure(**settings):
@@ -33,9 +33,9 @@ def configure(**settings):
 def keep_token(token=TOKEN, mode=0o600):
     path = cli.config_home()
     path.mkdir(parents=True, exist_ok=True)
-    (path / 'token').write_text(token + '\n')
-    (path / 'token').chmod(mode)
-    return path / 'token'
+    (path / 'key').write_text(token + '\n')
+    (path / 'key').chmod(mode)
+    return path / 'key'
 
 
 @pytest.fixture
@@ -45,6 +45,7 @@ def served():
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+    keep_token()
     body = {'records': []}
 
     class Handler(BaseHTTPRequestHandler):
@@ -151,12 +152,20 @@ def test_a_snapshot_it_can_read_is_reported(served, capsys):
     assert 'Treasury' in capsys.readouterr().out
 
 
-def test_a_keyless_read_does_not_consult_an_insecure_token_file(served, capsys):
-    configure(book_url=served({'records': [
-        {'address': ADDRESS, 'scope': 'global', 'tags': ['Treasury']}]}))
-    keep_token(mode=0o644)
-    assert cli.lookup([ADDRESS]) == 0
-    assert 'Treasury' in capsys.readouterr().out
+def test_service_credential_is_preferred_over_interactive_file(tmp_path, monkeypatch):
+    keep_token('interactive')
+    directory = tmp_path / 'credentials'
+    directory.mkdir()
+    monkeypatch.setenv('CREDENTIALS_DIRECTORY', str(directory))
+    with pytest.raises(cli.Unconfigured):
+        cli.client_key()
+    path = directory / '0xtagger-key'
+    path.write_text('service')
+    path.chmod(0o440)
+    assert cli.client_key() == 'service'
+    path.chmod(0o444)
+    with pytest.raises(cli.Unconfigured, match='readable by others'):
+        cli.client_key()
 
 
 def test_a_url_that_cannot_be_parsed_is_a_misconfiguration_not_an_outage():
@@ -191,24 +200,24 @@ def test_a_book_url_that_is_not_json_is_refused_clearly():
 
 def test_writing_needs_a_token_and_refuses_one_others_can_read():
     with pytest.raises(cli.Unconfigured) as refused:
-        cli.write_token()
-    assert str(cli.config_home() / 'token') in str(refused.value)
+        cli.client_key()
+    assert str(cli.config_home() / 'key') in str(refused.value)
 
     path = keep_token(mode=0o644)
     with pytest.raises(cli.Unconfigured) as refused:
-        cli.write_token()
+        cli.client_key()
     assert 'readable by others' in str(refused.value)
     # Whatever is said about the file, the secret itself is never in it.
     assert TOKEN not in str(refused.value)
 
     path.chmod(0o600)
-    assert cli.write_token() == TOKEN
+    assert cli.client_key() == TOKEN
 
 
 def test_an_empty_token_file_is_not_a_credential():
     keep_token(token='')
     with pytest.raises(cli.Unconfigured) as refused:
-        cli.write_token()
+        cli.client_key()
     assert 'is empty' in str(refused.value)
 
 
@@ -261,9 +270,9 @@ def book(monkeypatch, tmp_path):
     """The real app, reached the way the command reaches it, counting requests
     and keeping every header the command chose to send."""
     from fastapi.testclient import TestClient
-    from server import create_app
+    from fixture_book import fixture_book
 
-    client = TestClient(create_app(tmp_path / 'book.sqlite3', TOKEN))
+    client = TestClient(fixture_book(tmp_path / 'book.sqlite3'))
     sent = []
 
     def request(url, *, method='GET', token=None, body=None):
@@ -280,7 +289,7 @@ def book(monkeypatch, tmp_path):
     return client
 
 
-def test_lookup_retries_a_default_local_book_once_with_the_token(book, capsys):
+def test_lookup_sends_the_key_on_the_first_request(book, capsys):
     saved = book.put(f'/tags/global/{ADDRESS}',
                      headers={'Authorization': f'Bearer {TOKEN}'},
                      json={'tags': ['Treasury'], 'version': None})
@@ -288,38 +297,30 @@ def test_lookup_retries_a_default_local_book_once_with_the_token(book, capsys):
     assert cli.lookup([ADDRESS]) == 0
     assert 'Treasury' in capsys.readouterr().out
     assert book.sent == [
-        ('GET', {}), ('GET', {'Authorization': f'Bearer {TOKEN}'})]
+        ('GET', {'Authorization': f'Bearer {TOKEN}'})]
 
 
-def test_lookup_without_a_token_explains_the_401_without_an_address_answer(book, capsys):
-    (cli.config_home() / 'token').unlink()
-    assert cli.lookup([ADDRESS, '--json']) == 2
-    printed = capsys.readouterr()
-    assert str(cli.config_home() / 'token') in printed.err
-    assert 'requires a token' in printed.err
-    assert 'results' not in json.loads(printed.out)
-    assert book.sent == [('GET', {})]
-
-
-def test_lookup_refuses_an_insecure_token_only_after_a_401(book):
-    (cli.config_home() / 'token').chmod(0o644)
-    with pytest.raises(SystemExit) as refused:
+def test_lookup_requires_a_private_key_file_before_sending(book):
+    path = cli.config_home() / 'key'
+    path.chmod(0o644)
+    with pytest.raises(SystemExit, match='readable by others'):
         cli.lookup([ADDRESS])
-    assert 'readable by others' in str(refused.value)
-    assert TOKEN not in str(refused.value)
-    assert book.sent == [('GET', {})]
+    path.unlink()
+    with pytest.raises(SystemExit, match='book key'):
+        cli.lookup([ADDRESS])
+    assert book.sent == []
 
 
 def test_lookup_stops_after_a_rejected_token(book, monkeypatch, capsys):
     wrong = 'test-only-wrong-token'
-    monkeypatch.setenv('OXTAGGER_TOKEN', wrong)
+    keep_token(wrong)
     assert cli.lookup([ADDRESS, '--json']) == 2
     printed = capsys.readouterr()
     assert 'book answered 401' in printed.err
     assert 'results' not in json.loads(printed.out)
     assert wrong not in printed.out + printed.err
     assert book.sent == [
-        ('GET', {}), ('GET', {'Authorization': f'Bearer {wrong}'})]
+        ('GET', {'Authorization': f'Bearer {wrong}'})]
 
 
 def held(book):
@@ -526,15 +527,15 @@ def test_a_lost_reply_does_not_claim_nothing_was_saved(book, monkeypatch, capsys
 
 
 def test_add_stops_before_the_request_without_a_token(book, capsys):
-    (cli.config_home() / 'token').unlink()
+    (cli.config_home() / 'key').unlink()
     with pytest.raises(SystemExit) as refused:
         cli.add(['--chain', '1', f'{ADDRESS}=Balancer Vault'])
-    assert str(cli.config_home() / 'token') in str(refused.value)
+    assert str(cli.config_home() / 'key') in str(refused.value)
     assert writes(book) == 0
 
 
 def test_add_reports_a_rejected_token_without_the_secret(book, monkeypatch, capsys):
-    monkeypatch.setenv('OXTAGGER_TOKEN', 'not-the-token')
+    keep_token('not-the-token')
     assert cli.add(['--chain', '1', f'{ADDRESS}=Balancer Vault']) == 2
     assert held(book) == {}
     printed = capsys.readouterr().err
@@ -674,8 +675,8 @@ def test_an_unconfirmed_rename_is_not_reported_or_retried(book, monkeypatch, cap
 
 
 def test_rename_needs_a_token_and_a_version_before_writing(book, monkeypatch):
-    (cli.config_home() / 'token').unlink()
-    with pytest.raises(SystemExit, match='writing needs'):
+    (cli.config_home() / 'key').unlink()
+    with pytest.raises(SystemExit, match='book key'):
         cli.rename(['--global', f'{ADDRESS}=New'])
     assert book.sent == []
     keep_token()
@@ -734,7 +735,7 @@ def test_the_real_transport_sends_bearer_auth_and_no_origin(monkeypatch, capsys)
 
 
 @pytest.mark.parametrize('refusal', [b'', b'<html>Authorization required</html>'])
-def test_a_non_json_401_still_retries_with_the_token(refusal, capsys):
+def test_a_non_json_401_refuses_the_key_without_retry(refusal, capsys):
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -743,7 +744,7 @@ def test_a_non_json_401_still_retries_with_the_token(refusal, capsys):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             seen.append((self.path, self.headers.get('Authorization')))
-            if self.headers.get('Authorization') == f'Bearer {TOKEN}':
+            if self.headers.get('Authorization') == 'never-accepted':
                 status = 200
                 payload = json.dumps({'records': [
                     {'address': ADDRESS, 'scope': 'global', 'tags': ['Treasury']}]}).encode()
@@ -763,13 +764,13 @@ def test_a_non_json_401_still_retries_with_the_token(refusal, capsys):
     try:
         configure(book_url=f'http://127.0.0.1:{httpd.server_address[1]}')
         keep_token()
-        assert cli.lookup([ADDRESS]) == 0
+        assert cli.lookup([ADDRESS]) == 2
     finally:
         httpd.shutdown()
 
-    assert seen == [('/tags', None), ('/tags', f'Bearer {TOKEN}')]
+    assert seen == [('/tags', f'Bearer {TOKEN}')]
     printed = capsys.readouterr()
-    assert 'Treasury' in printed.out
+    assert '401' in printed.err
     assert TOKEN not in printed.out + printed.err
 
 
