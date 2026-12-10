@@ -7,7 +7,13 @@ if (location.hash) history.replaceState(null, '', location.pathname + location.s
 const form = document.querySelector('#unlock');
 const field = form.elements.key;
 form.hidden = false;
-field.focus();
+if (window.isSecureContext) {
+  field.focus();
+} else {
+  field.disabled = true;
+  form.elements.open.disabled = true;
+  document.querySelector('#unlock-error').textContent = 'Open this book over HTTPS or on localhost.';
+}
 form.addEventListener('submit', async event => {
   event.preventDefault();
   if (form.elements.open.disabled) return;
