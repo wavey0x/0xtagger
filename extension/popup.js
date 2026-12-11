@@ -1,4 +1,5 @@
-import { hostPermission, normalizeScope, parseAddress } from './shared.js';
+import { hostPermission, normalizeLook, normalizeScope, parseAddress, TAG_WEIGHTS } from './shared.js';
+import { TAG_THEMES } from './colors.js';
 import { $, rpc, emptyState, currentSnapshot, syncText, bookPicker, connectForm, watchBook, tooltips } from './ui.js';
 import { quickNetworks, scopeName } from './networks.js';
 import { checksumAddress } from './checksum.js';
@@ -16,6 +17,7 @@ let recordsByAddress = new Map();
 let editor = null;
 let chosenScope = 'global';
 let customChain = '';
+let look = normalizeLook();
 const shadow = $('#editor-host').attachShadow({ mode: 'open' });
 const editorReady = editorStyles(shadow);
 const bookSearch = new BroadcastChannel('0xtagger-book-search');
@@ -392,6 +394,46 @@ $('#import-site').onclick = async () => {
   } catch (error) { tell(error); }
   finally { button.disabled = false; }
 };
+// One sample per theme and one per weight. A choice is shown at once and then
+// told to the worker, which passes it to every open page.
+function renderLook() {
+  const scheme = theme.matches ? 'dark' : 'light';
+  const themes = $('#look-theme');
+  themes.replaceChildren(...Object.entries(TAG_THEMES).map(([name, { label, ...sets }]) => {
+    const set = sets[scheme];
+    const button = node('button', `quiet look-theme look-${name}`, 'Ab');
+    button.type = 'button';
+    button.setAttribute('role', 'radio');
+    button.setAttribute('aria-checked', String(look.theme === name));
+    button.setAttribute('aria-label', label);
+    button.dataset.tip = label;
+    button.style.setProperty('--sample', set.tag);
+    button.style.setProperty('--sample-mark', set.mark || 'transparent');
+    button.style.setProperty('--sample-paint', set.paint || 'none');
+    button.onclick = () => choose({ theme: name });
+    return button;
+  }));
+  $('#look-weight').replaceChildren(...Object.entries(TAG_WEIGHTS).map(([weight, label]) => {
+    const button = node('button', `quiet look-weight look-weight-${weight}`, weight.toUpperCase());
+    button.type = 'button';
+    button.setAttribute('role', 'radio');
+    button.setAttribute('aria-checked', String(look.weight === weight));
+    button.setAttribute('aria-label', label);
+    button.dataset.tip = label;
+    button.onclick = () => choose({ weight });
+    return button;
+  }));
+}
+async function choose(change) {
+  const previous = look;
+  look = normalizeLook({ ...look, ...change });
+  renderLook();
+  try { look = (await rpc({ type: 'Look', look })).look; renderLook(); }
+  catch (error) { look = previous; renderLook(); tell(error); }
+}
+theme.addEventListener('change', renderLook);
+renderLook();
+
 tooltips();
 watchBook(() => state, render);
 render();
@@ -401,6 +443,7 @@ try {
   $('#site-name').textContent = siteURL?.hostname || '';
   const result = await rpc({ type: 'State', tabId: tab?.id });
   sites = result.sites; health = result.health; render(result.state);
+  look = normalizeLook(result.look); renderLook();
   $('#lookup').focus();
   // The popup is only ever open for a moment, so ask while it is, rather than
   // waiting for a button press to make the time above it true. The ask is

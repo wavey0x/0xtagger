@@ -132,38 +132,46 @@ header .close { margin-left: auto; }
 .conflict button { padding: 4px 0; font-size: 11px; color: var(--0xtagger-accent); }
 .conflict button + button { margin-left: 14px; }
 /* The tag itself catches the light; the button adds no plate or border. */
-.inline-tag { display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 3px; color: var(--0xtagger-accent); background: transparent; }
+.inline-tag { display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 3px; color: var(--0xtagger-tag-glyph); background: transparent; }
 .inline-tag svg { width: 14px; height: 14px; pointer-events: none; transform-origin: center; transition: transform 100ms ease-out, filter 150ms ease; }
 .inline-tag .tag-body { fill: transparent; transition: fill 150ms ease; }
 .inline-tag .tag-gloss { stroke: white; stroke-width: .9; opacity: 0; transition: opacity 150ms ease; }
-.inline-tag:is(:focus-visible,.is-popping) { color: var(--0xtagger-accent-hover-ink); }
-.inline-tag:is(:focus-visible,.is-popping) .tag-body { fill: color-mix(in srgb, var(--0xtagger-accent-hover-ink) 24%, transparent); }
+.inline-tag:is(:focus-visible,.is-popping) { color: var(--0xtagger-tag-glyph-hover); }
+.inline-tag:is(:focus-visible,.is-popping) .tag-body { fill: color-mix(in srgb, var(--0xtagger-tag-glyph-hover) 24%, transparent); }
 .inline-tag:is(:focus-visible,.is-popping) .tag-gloss { opacity: .65; }
-.inline-tag:is(:focus-visible,.is-popping) svg { filter: drop-shadow(0 0 2px var(--0xtagger-accent-glow)); }
+.inline-tag:is(:focus-visible,.is-popping) svg { filter: drop-shadow(0 0 2px var(--0xtagger-tag-glow)); }
 @media (hover: hover) {
-  .inline-tag:hover { color: var(--0xtagger-accent-hover-ink); }
-  .inline-tag:hover .tag-body { fill: color-mix(in srgb, var(--0xtagger-accent-hover-ink) 24%, transparent); }
+  .inline-tag:hover { color: var(--0xtagger-tag-glyph-hover); }
+  .inline-tag:hover .tag-body { fill: color-mix(in srgb, var(--0xtagger-tag-glyph-hover) 24%, transparent); }
   .inline-tag:hover .tag-gloss { opacity: .65; }
-  .inline-tag:hover svg { filter: drop-shadow(0 0 2px var(--0xtagger-accent-glow)); }
+  .inline-tag:hover svg { filter: drop-shadow(0 0 2px var(--0xtagger-tag-glow)); }
 }
 /* The shape gives under a press, pops once, then eases straight back to rest.
    Its own gloss flashes at the peak. */
 .inline-tag:active svg { transform: scale(.82); transition-duration: 70ms; }
 @keyframes tagger-pop {
   0% { transform: scale(.82); filter: drop-shadow(0 0 0 transparent); }
-  35% { transform: scale(1.38); filter: drop-shadow(0 0 6px var(--0xtagger-accent-glow)); }
-  100% { transform: scale(1); filter: drop-shadow(0 0 2px var(--0xtagger-accent-glow)); }
+  35% { transform: scale(1.38); filter: drop-shadow(0 0 6px var(--0xtagger-tag-glow)); }
+  100% { transform: scale(1); filter: drop-shadow(0 0 2px var(--0xtagger-tag-glow)); }
 }
 @keyframes tagger-glimmer { 0% { opacity: .2; } 35% { opacity: 1; } 100% { opacity: .65; } }
 .inline-tag.is-popping svg { animation: tagger-pop 320ms cubic-bezier(.2,.85,.3,1) both; }
 .inline-tag.is-popping .tag-gloss { animation: tagger-glimmer 320ms ease-out both; }
 @media (prefers-reduced-motion: reduce) {
   .inline-tag,.inline-tag svg,.inline-tag .tag-body,.inline-tag .tag-gloss { transition: none; }
-  .inline-tag:active { color: var(--0xtagger-accent-hover-ink); }
+  .inline-tag:active { color: var(--0xtagger-tag-glyph-hover); }
   .inline-tag:active svg { transform: none; }
-  .inline-tag:active .tag-body { fill: color-mix(in srgb, var(--0xtagger-accent-hover-ink) 24%, transparent); }
+  .inline-tag:active .tag-body { fill: color-mix(in srgb, var(--0xtagger-tag-glyph-hover) 24%, transparent); }
   .inline-tag:active .tag-gloss { opacity: .65; }
   .inline-tag.is-popping svg,.inline-tag.is-popping .tag-gloss { animation: none; }
+}
+/* The glyph follows the name's prominence: smaller and finer as it steps back. */
+:host([data-0xtagger-weight="s"]) .inline-tag svg { width: 12px; height: 12px; stroke-width: 1.1; }
+:host([data-0xtagger-weight="m"]) .inline-tag svg { width: 13px; height: 13px; stroke-width: 1.25; }
+/* Under Rainbow the glyph turns through the wheel while it is pointed at. */
+@keyframes tagger-spectrum { from { filter: hue-rotate(0deg) drop-shadow(0 0 2px var(--0xtagger-tag-glow)); } to { filter: hue-rotate(360deg) drop-shadow(0 0 2px var(--0xtagger-tag-glow)); } }
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  :host([data-0xtagger-theme="rainbow"]) .inline-tag:hover svg { animation: tagger-spectrum 1.6s linear infinite; }
 }
 
 /* The tick draws on rather than appearing: the whole of the confirmation is

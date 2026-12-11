@@ -1,6 +1,6 @@
 import { adapters } from './adapters.js';
 import { addressAt } from './detect.js';
-import { applyChange, indexBook, parseAddress, query, recordKey, normalizeScope, scanDelay, usableName, UI, UI_ATTRIBUTE, UNSAFE_HOST } from './shared.js';
+import { applyChange, indexBook, normalizeLook, parseAddress, query, recordKey, normalizeScope, scanDelay, usableName, UI, UI_ATTRIBUTE, UNSAFE_HOST } from './shared.js';
 import { createEditor } from './editor.js';
 import { createOverlay } from './overlay.js';
 import { TAG_ICON } from './icons.js';
@@ -11,12 +11,16 @@ const TAG = 'data-0xtagger-tag';
 const CLIP = 'data-0xtagger-clip';
 // The address kept beside a name on the one display a page is about.
 const SHORT = 'data-0xtagger-short';
+// How tags look: set on the page root for the names, and on each glyph's own
+// shadow host, which the palette does not reach past.
+const THEME = 'data-0xtagger-theme';
+const WEIGHT = 'data-0xtagger-weight';
 // What our own button may never be put inside, whatever is being annotated.
 const INTERACTIVE = 'a[href],button,[role="button"]';
 const abbreviate = address => `${address.slice(0, 6)}…${address.slice(-4)}`;
 
 export async function createPageController({
-  url = () => new URL(location.href), state: initialState,
+  url = () => new URL(location.href), state: initialState, look: initialLook,
   save, report = () => {}, resume = () => {}, framed,
 }) {
   const doc = document;
@@ -25,6 +29,7 @@ export async function createPageController({
   // references touches nothing a cross-origin parent would withhold.
   const embedded = framed ?? (win.top !== win);
   let state = initialState;
+  let look = normalizeLook(initialLook);
   let book = indexBook(state.records);
   let adapter;
   let observed;
@@ -62,7 +67,18 @@ export async function createPageController({
   // the website's own surface is.
   function markSurface(element) {
     element.toggleAttribute('data-dark', surface === 'dark');
+    markLook(element);
   }
+  function markLook(element) {
+    if (element.getAttribute(THEME) !== look.theme) element.setAttribute(THEME, look.theme);
+    if (element.getAttribute(WEIGHT) !== look.weight) element.setAttribute(WEIGHT, look.weight);
+  }
+  function setLook(next) {
+    look = normalizeLook(next);
+    markLook(doc.documentElement);
+    for (const target of targets.values()) if (target.editButton) markLook(target.editButton);
+  }
+  setLook(look);
   function row(parent) {
     if (!parent) return false;
     const style = win.getComputedStyle(parent);
@@ -596,11 +612,13 @@ export async function createPageController({
     observer.disconnect(); abort.abort(); clear();
     if (editor) editor.close();
     overlay.destroy();
+    doc.documentElement.removeAttribute(THEME);
+    doc.documentElement.removeAttribute(WEIGHT);
   }
   dirty.add(doc);
   run();
   return {
-    updateState, patch, stop, harvest,
+    updateState, patch, stop, harvest, setLook,
     retry() { dirty.add(doc); run(true); },
     openEditor(info = {}) {
       if (contextTarget) {
@@ -631,6 +649,7 @@ export async function startPage() {
   if (!initial.enabled) { globalThis.__oxtaggerStarting = false; return; }
   let controller;
   let latest;
+  let look = initial.look;
   let missed = false;
   let disabled = false;
   const resync = () => rpc({ type: 'State' })
@@ -642,6 +661,7 @@ export async function startPage() {
       else if (!controller) missed = true;
       else if (!controller.patch(value)) resync();
     }
+    if (value.type === 'Look') { look = value.look; controller?.setLook(value.look); }
     if (value.type === 'Status') reply?.({ health: controller?.health });
     if (value.type === 'Harvest') reply?.({ records: controller?.harvest() || [] });
     if (value.type === 'Retry') { controller?.retry(); reply?.({ health: controller?.health }); }
@@ -652,12 +672,13 @@ export async function startPage() {
     }
   }
   chrome.runtime.onMessage.addListener(message);
-  controller = await createPageController({ state: initial.state,
+  controller = await createPageController({ state: initial.state, look,
     save: draft => rpc({ type: 'Save', draft }),
     report: value => rpc({ type: 'Health', ...value }).catch(() => {}),
     resume: () => rpc({ type: 'Resume' }).catch(() => {}),
   });
   if (latest) controller.updateState(latest);
+  if (look !== initial.look) controller.setLook(look);
   if (missed) await resync();
   if (disabled) controller.stop();
   else rpc({ type: 'Resume' }).catch(() => {});

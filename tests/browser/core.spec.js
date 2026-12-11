@@ -742,10 +742,14 @@ const legible = async (page, surface) => {
 };
 
 test('tags, tag buttons and editor controls stay legible on light and dark websites', async ({ page }) => {
-  // A website already on its surface when tagging starts.
+  // A website already on its surface when tagging starts, in every theme.
+  const { TAG_THEMES } = await import('../../extension/colors.js');
   for (const [surface, colour] of [['light', '#ffffff'], ['dark', '#101113']]) {
     await start(page, { html: `<style>body{background:${colour}}</style>${wallets}` });
-    await legible(page, surface);
+    for (const theme of Object.keys(TAG_THEMES)) {
+      await page.evaluate(theme => window.controller.setLook({ theme }), theme);
+      await test.step(theme, () => legible(page, surface));
+    }
   }
   // And a website that changes surface under tags already on the page.
   await start(page, { html: `<style>body{background:#ffffff}</style>${wallets}` });

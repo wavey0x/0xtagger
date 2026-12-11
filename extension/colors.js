@@ -72,3 +72,43 @@ export const THEMES = Object.freeze({
     shadow: `0 10px 28px ${tint(black, 31.4)}, 0 2px 8px ${tint(black, 12.5)}`,
   },
 });
+
+// How a tag is painted on a website. Each theme gives a name colour, the
+// colour it turns under the pointer, the edit glyph's two colours, and
+// optionally a highlighter stroke or a paint laid through the letters. The
+// light set sits on light websites and the dark set on dark ones; every name
+// colour clears 4.5:1 on the surface it is drawn for.
+const tagTheme = (label, light, dark) => ({ label, light, dark });
+const solid = (tag, tagHover, glyph, glyphHover = tagHover) => ({ tag, tagHover, glyph, glyphHover, glow: tint(glyphHover, 50) });
+// Rainbow keeps one perceived lightness, so no hue shouts over another, and
+// tiles without a seam. On a dark page that is one even turn of the wheel at
+// 80% lightness, 10:1 on near-black. On a light page yellow and green cannot be
+// both bright and dark enough to read (at 55% lightness they turn olive), so
+// it sweeps teal, blue, violet, pink and coral and back, all 4.9:1 on white.
+const spectrum = (lightness, chroma) =>
+  `linear-gradient(90deg in oklch longer hue, oklch(${lightness}% ${chroma} 25), oklch(${lightness}% ${chroma} 25))`;
+const sweep = hues => {
+  const stops = [...hues, ...hues.slice(0, -1).reverse()].map(([hue, chroma]) => `oklch(55% ${chroma} ${hue})`);
+  return `linear-gradient(90deg in oklch, ${stops.join(', ')})`;
+};
+
+export const TAG_THEMES = Object.freeze({
+  // The glow under the glyph stays the deep purple on either surface, as it
+  // always has; the other themes glow in their own hover colour.
+  amethyst: tagTheme('Amethyst',
+    { ...solid(accent, '#7846c5', accent), glow: tint(accent, 50) },
+    { ...solid(accentOnDark, '#c4b5fd', accentOnDark), glow: tint(accent, 50) }),
+  ink: tagTheme('Ink',
+    solid('#111111', '#111111', '#5f6670', '#111111'),
+    solid('#f4f4f5', '#ffffff', '#9aa3ad', '#f4f4f5')),
+  terminal: tagTheme('Terminal',
+    solid('#15803d', '#166534', '#15803d', '#166534'),
+    solid('#4ade80', '#86efac', '#4ade80', '#86efac')),
+  marker: tagTheme('Marker',
+    { ...solid('#111111', '#111111', '#a16207', '#854d0e'), mark: tint('#facc15', 55) },
+    { ...solid('#fafafa', '#ffffff', '#facc15', '#fde047'), mark: tint('#ca8a04', 50) }),
+  rainbow: tagTheme('Rainbow',
+    { ...solid('#7c3aed', '#7c3aed', '#be185d', '#9d174d'), paint: sweep([[195, .1], [255, .16], [300, .19], [350, .19], [30, .17]]) },
+    { ...solid('#a78bfa', '#a78bfa', '#f472b6', '#f9a8d4'), paint: spectrum(80, .12) }),
+});
+export const DEFAULT_TAG_THEME = 'amethyst';

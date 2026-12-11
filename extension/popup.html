@@ -16,6 +16,12 @@
         <strong id="site-name"></strong>
         <button id="site-toggle" class="switch" role="switch" aria-checked="false" aria-label="Show my tags on this website" aria-describedby="site-name"><span></span></button>
       </section>
+      <!-- How tags look on every website: each swatch is a sample in its own
+           paint, so the row needs no names to be read. -->
+      <section class="look" aria-label="How tags look">
+        <div id="look-theme" class="look-themes" role="radiogroup" aria-label="Tag theme"></div>
+        <div id="look-weight" class="look-weights" role="radiogroup" aria-label="Tag weight"></div>
+      </section>
       <button id="import-site" class="quiet import-site" hidden></button>
       <div id="adapter-warning" hidden><p></p><button id="retry" class="quiet">Retry</button><button id="disable" class="quiet">Turn off</button></div>
       <!-- Which book, and how fresh: context for everything above, so it sits

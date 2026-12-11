@@ -1,8 +1,9 @@
 import { COLORS } from './colors.js';
 import { createStore } from './store.js';
-import { hostPermission, validateImport } from './shared.js';
+import { hostPermission, normalizeLook, validateImport } from './shared.js';
 
 let sites = {};
+let look = normalizeLook();
 let editMenuVisible;
 const health = new Map();
 const store = createStore({ storage: chrome.storage.local, notify: broadcast });
@@ -28,7 +29,8 @@ async function register(origin) {
 
 async function initialize() {
   await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
-  sites = (await chrome.storage.local.get('sites')).sites || {};
+  ({ sites = {}, look } = await chrome.storage.local.get(['sites', 'look']));
+  look = normalizeLook(look);
   await store.init();
   for (const origin of Object.keys(sites)) {
     if (sites[origin] && await chrome.permissions.contains({ origins: [hostPermission(origin)] })) await register(origin);
@@ -180,7 +182,7 @@ async function handle(message, sender) {
     const tabId = view ? message.tabId : sender.tab.id;
     if (view && tabId && !health.has(tabId)) await refreshAction(tabId);
     const state = store.state();
-    return { state: view ? state : pageState(state), enabled: Boolean(page), ...(view ? { sites } : {}), health: health.get(tabId) || null };
+    return { state: view ? state : pageState(state), enabled: Boolean(page), look, ...(view ? { sites } : {}), health: health.get(tabId) || null };
   }
   if (!view && !page) throw new Error('This page is not enabled.');
   if (message.type === 'Save') {
@@ -233,6 +235,16 @@ async function handle(message, sender) {
     const held = (await chrome.storage.session.get('pendingImport')).pendingImport || null;
     await chrome.storage.session.remove('pendingImport');
     return held;
+  }
+  // How tags look is one choice for every website, told to each enabled page
+  // at once so an open tab repaints without a reload.
+  if (message.type === 'Look') {
+    look = normalizeLook(message.look);
+    await chrome.storage.local.set({ look });
+    const tabs = await chrome.tabs.query({});
+    await Promise.allSettled(tabs.filter(tab => tab.url && /^https?:/.test(tab.url) && sites[new URL(tab.url).origin])
+      .map(tab => send(tab.id, { type: 'Look', look }, {})));
+    return { look };
   }
   if (message.type === 'RenameBook') return store.rename(message.book, message.name);
   if (message.type === 'RemoveBook') return store.remove(message.book);

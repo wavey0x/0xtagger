@@ -16,11 +16,23 @@ a[data-0xtagger-tag], code[data-0xtagger-tag] {
   /* Fixed units on purpose: rem would resolve against the website's own root
      size, and a 62.5% reset is common enough to shrink tags to 8.75px. */
   font: 700 14px/1.5 system-ui, sans-serif;
+  font-weight: var(--0xtagger-tag-weight, 700);
+  font-size: var(--0xtagger-tag-size, 14px);
+  font-family: var(--0xtagger-tag-font, system-ui, sans-serif);
   letter-spacing: normal;
   text-transform: none;
   white-space: nowrap;
-  color: var(--0xtagger-accent);
+  color: var(--0xtagger-tag);
   pointer-events: none;
+  transition: text-decoration-color 200ms ease, text-underline-offset 200ms ease, background-size 220ms ease;
+}
+/* The name answers the pointer the way the edit glyph does. Each theme moves
+   in its own way below; none of them changes the size of the box. Colour eases
+   in only under the pointer: a page that turns dark repaints its tags at once,
+   never through a passing shade too faint to read. */
+[data-0xtagger-tag]:hover::before {
+  color: var(--0xtagger-tag-hover);
+  transition: color 150ms ease, text-decoration-color 200ms ease, text-underline-offset 200ms ease, background-size 220ms ease;
 }
 /* On the one display a page is about, the address stays in view behind the
    name: it is what everything else on the page refers to. */
@@ -75,4 +87,68 @@ a[data-0xtagger-tag], code[data-0xtagger-tag] {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Prominence. L is the original weight; S and M step it back for pages where
+   tags should sit closer to the site's own text. A page heading keeps the size
+   it was given above and takes only the weight. */
+:root[data-0xtagger-weight="s"] { --0xtagger-tag-weight: 450; --0xtagger-tag-size: 13px; }
+:root[data-0xtagger-weight="m"] { --0xtagger-tag-weight: 600; --0xtagger-tag-size: 14px; }
+
+/* Ink: the site's own colour, so only weight marks a name as yours. The
+   pointer draws an underline up into place. */
+:root[data-0xtagger-theme="ink"] [data-0xtagger-tag]::before {
+  text-decoration: underline 1.5px transparent;
+  text-underline-offset: .45em;
+}
+:root[data-0xtagger-theme="ink"] [data-0xtagger-tag]:hover::before {
+  text-decoration-color: currentColor;
+  text-underline-offset: .2em;
+}
+
+/* Terminal: monospace green, and a block cursor that blinks after the name
+   under the pointer. Its cell is kept clear at rest so nothing moves when it
+   appears. */
+:root[data-0xtagger-theme="terminal"] {
+  --0xtagger-tag-font: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+:root[data-0xtagger-theme="terminal"] [data-0xtagger-tag]::before {
+  padding-inline-end: .8ch;
+  background: linear-gradient(currentColor, currentColor) no-repeat right center / 0 0;
+}
+:root[data-0xtagger-theme="terminal"] [data-0xtagger-tag]:hover::before {
+  background-size: .6ch 1.05em;
+  animation: tagger-caret 1s steps(1, end) infinite;
+}
+@keyframes tagger-caret { 50% { background-size: 0 0; } }
+
+/* Marker: a highlighter stroke under the lower half of the name, which floods
+   the whole name under the pointer. */
+:root[data-0xtagger-theme="marker"] [data-0xtagger-tag]::before {
+  background: linear-gradient(var(--0xtagger-tag-mark), var(--0xtagger-tag-mark)) no-repeat left bottom / 100% 45%;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+:root[data-0xtagger-theme="marker"] [data-0xtagger-tag]:hover::before {
+  background-size: 100% 100%;
+}
+
+/* Rainbow: one even turn of the wheel laid through the letters. It repeats
+   every few words, so long and short names share one rhythm down a column;
+   under the pointer the colours flow along the name. */
+:root[data-0xtagger-theme="rainbow"] [data-0xtagger-tag]::before {
+  background: var(--0xtagger-tag-paint) repeat-x 0 0 / 10em 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+:root[data-0xtagger-theme="rainbow"] [data-0xtagger-tag]:hover::before {
+  animation: tagger-flow 2s linear infinite;
+}
+@keyframes tagger-flow { to { background-position: -10em 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  [data-0xtagger-tag]::before { transition: none; }
+  [data-0xtagger-tag]:hover::before { animation: none; }
+  :root[data-0xtagger-theme="terminal"] [data-0xtagger-tag]:hover::before { background-size: .6ch 1.05em; }
 }
