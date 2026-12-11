@@ -19,8 +19,18 @@
       <!-- How tags look on every website: each swatch is a sample in its own
            paint, so the row needs no names to be read. -->
       <section class="look" aria-label="How tags look">
-        <div id="look-theme" class="look-themes" role="radiogroup" aria-label="Tag theme"></div>
-        <div id="look-weight" class="look-weights" role="radiogroup" aria-label="Tag weight"></div>
+        <button id="look-style" class="look-pick" aria-haspopup="menu" aria-expanded="false" popovertarget="look-style-menu"><small>Style</small><span></span></button>
+        <button id="look-color" class="look-pick" aria-haspopup="dialog" aria-expanded="false" popovertarget="look-color-menu"><small>Color</small><span></span></button>
+        <button id="look-weight" class="look-pick" aria-haspopup="menu" aria-expanded="false" popovertarget="look-weight-menu"><small>Thickness</small><span></span></button>
+        <div id="look-style-menu" class="look-menu" popover role="menu" aria-label="Tag style"></div>
+        <div id="look-color-menu" class="look-menu" popover role="dialog" aria-label="Tag color">
+          <div id="look-swatches" class="look-swatches"></div>
+          <div class="look-custom">
+            <input id="look-hue" type="range" min="0" max="359" step="1" aria-label="Hue">
+            <input id="look-hex" type="text" maxlength="7" spellcheck="false" autocomplete="off" aria-label="Hex color" data-bwignore="true">
+          </div>
+        </div>
+        <div id="look-weight-menu" class="look-menu" popover role="menu" aria-label="Tag thickness"></div>
       </section>
       <button id="import-site" class="quiet import-site" hidden></button>
       <div id="adapter-warning" hidden><p></p><button id="retry" class="quiet">Retry</button><button id="disable" class="quiet">Turn off</button></div>

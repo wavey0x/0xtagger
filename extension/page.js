@@ -1,9 +1,10 @@
 import { adapters } from './adapters.js';
 import { addressAt } from './detect.js';
-import { applyChange, indexBook, normalizeLook, parseAddress, query, recordKey, normalizeScope, scanDelay, usableName, UI, UI_ATTRIBUTE, UNSAFE_HOST } from './shared.js';
+import { applyChange, indexBook, parseAddress, query, recordKey, normalizeScope, scanDelay, usableName, UI, UI_ATTRIBUTE, UNSAFE_HOST } from './shared.js';
 import { createEditor } from './editor.js';
 import { createOverlay } from './overlay.js';
 import { TAG_ICON } from './icons.js';
+import { lookCSS, normalizeLook } from './look.js';
 import { checksumAddress } from './checksum.js';
 
 const ADDRESS = 'data-0xtagger-address';
@@ -12,9 +13,11 @@ const CLIP = 'data-0xtagger-clip';
 // The address kept beside a name on the one display a page is about.
 const SHORT = 'data-0xtagger-short';
 // How tags look: set on the page root for the names, and on each glyph's own
-// shadow host, which the palette does not reach past.
-const THEME = 'data-0xtagger-theme';
+// shadow host, which the palette does not reach past. PAINT marks a colour laid
+// through the letters rather than one ink.
+const STYLE = 'data-0xtagger-style';
 const WEIGHT = 'data-0xtagger-weight';
+const PAINT = 'data-0xtagger-paint';
 // What our own button may never be put inside, whatever is being annotated.
 const INTERACTIVE = 'a[href],button,[role="button"]';
 const abbreviate = address => `${address.slice(0, 6)}…${address.slice(-4)}`;
@@ -70,11 +73,22 @@ export async function createPageController({
     markLook(element);
   }
   function markLook(element) {
-    if (element.getAttribute(THEME) !== look.theme) element.setAttribute(THEME, look.theme);
+    if (element.getAttribute(STYLE) !== look.style) element.setAttribute(STYLE, look.style);
     if (element.getAttribute(WEIGHT) !== look.weight) element.setAttribute(WEIGHT, look.weight);
+    element.toggleAttribute(PAINT, look.color === 'rainbow');
   }
+  // A colour's variables are written once and read everywhere: by the page
+  // through one style element of ours, and by every glyph through one sheet
+  // their shadow roots share, so a change repaints them all at once.
+  const lookStyle = doc.createElement('style');
+  lookStyle.setAttribute(UI_ATTRIBUTE, '');
+  (doc.head || doc.documentElement).append(lookStyle);
+  const lookSheet = new win.CSSStyleSheet();
+  overlay.shadow.adoptedStyleSheets = [...overlay.shadow.adoptedStyleSheets, lookSheet];
   function setLook(next) {
     look = normalizeLook(next);
+    const css = lookCSS(look);
+    if (lookStyle.textContent !== css) { lookStyle.textContent = css; lookSheet.replaceSync(css); }
     markLook(doc.documentElement);
     for (const target of targets.values()) if (target.editButton) markLook(target.editButton);
   }
@@ -612,8 +626,8 @@ export async function createPageController({
     observer.disconnect(); abort.abort(); clear();
     if (editor) editor.close();
     overlay.destroy();
-    doc.documentElement.removeAttribute(THEME);
-    doc.documentElement.removeAttribute(WEIGHT);
+    lookStyle.remove();
+    for (const name of [STYLE, WEIGHT, PAINT]) doc.documentElement.removeAttribute(name);
   }
   dirty.add(doc);
   run();

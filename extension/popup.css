@@ -64,20 +64,34 @@ body { width: 320px; padding: 10px; background: radial-gradient(ellipse at top l
 .lookup-error { margin: 5px 0 0; color: var(--0xtagger-warning); font-size: 10px; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-/* How tags look. Swatches on the left, prominence on the right, one quiet row. */
-.look { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 0; border-bottom: 1px solid var(--0xtagger-line); }
-.look-themes, .look-weights { display: flex; gap: 2px; }
-.look-theme { width: 32px; height: 26px; padding: 0; font: 700 13px/1 system-ui, sans-serif; color: var(--sample); }
-.look-theme[aria-checked="true"], .look-weight[aria-checked="true"] { background: var(--0xtagger-accent-soft); box-shadow: inset 0 0 0 1px var(--0xtagger-line); }
-.look-terminal { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.look .look-marker { background-image: linear-gradient(var(--sample-mark), var(--sample-mark)); background-repeat: no-repeat; background-position: center 62%; background-size: 60% 30%; }
-/* The shared hover sets the whole background, which would take the paint
-   with it and leave the letters clear. The paint is laid back over it. */
-.look .look-rainbow { background-image: var(--sample-paint); background-position: center; background-size: 70% 100%; background-repeat: no-repeat; background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
-.look .look-rainbow:is(:hover, [aria-checked="true"]) { background: var(--sample-paint) center / 70% 100% no-repeat text, var(--0xtagger-soft); -webkit-background-clip: text, border-box; }
-.look .look-rainbow[aria-checked="true"] { background-color: var(--0xtagger-accent-soft); }
-.look-weight { width: 24px; height: 26px; padding: 0; font-size: 11px; color: var(--0xtagger-muted); }
-.look-weight[aria-checked="true"] { color: var(--0xtagger-ink); }
-.look-weight-s { font-weight: 450; }
-.look-weight-m { font-weight: 600; }
-.look-weight-l { font-weight: 750; }
+/* How tags look: three selectors in one quiet row, each opening a menu the
+   width of the row beneath it. */
+.look { anchor-name: --look; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 9px 0; border-bottom: 1px solid var(--0xtagger-line); }
+.look-pick { display: grid; gap: 2px; min-width: 0; padding: 5px 7px; text-align: left; color: var(--0xtagger-ink); background: var(--0xtagger-soft); font-weight: 400; }
+.look-pick:hover, .look-pick[aria-expanded="true"] { background: var(--0xtagger-accent-hover); }
+.look-pick small { font-size: 9px; font-weight: 600; color: var(--0xtagger-muted); }
+.look-pick > span { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.look-pick b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 650; }
+.look-menu { position: absolute; position-anchor: --look; inset: auto; top: calc(anchor(bottom) + 4px); left: anchor(left); width: anchor-size(width); margin: 0; padding: 4px; border: 1px solid var(--0xtagger-line); border-radius: 10px; color: var(--0xtagger-ink); background: var(--0xtagger-panel); box-shadow: var(--0xtagger-shadow); }
+.look-menu > button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 8px; text-align: left; font-size: 12px; font-weight: 550; color: var(--0xtagger-ink); }
+.look-menu > button[aria-checked="true"] { background: var(--0xtagger-accent-soft); }
+/* A sample is a tag in miniature, painted the way the page will paint it. */
+.look-sample { display: inline-block; flex: none; min-width: 22px; font: 700 13px/1.35 system-ui, sans-serif; color: var(--sample); }
+.look-sample.look-weight-s { font-weight: 450; font-size: 12px; }
+.look-sample.look-weight-m { font-weight: 600; }
+.look-sample[data-paint] { background: var(--sample-paint) 0 0 / 5em 100% repeat-x; -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
+.look-sample-underline { text-decoration: underline 1.5px; text-underline-offset: .2em; }
+.look-sample-terminal { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.look-sample-marker, .look-sample-marker[data-paint] { color: var(--0xtagger-ink); -webkit-text-fill-color: currentColor; background: var(--sample-mark) left bottom / 100% 48% no-repeat; }
+b.look-weight-s { font-weight: 450; }
+b.look-weight-m { font-weight: 600; }
+b.look-weight-l { font-weight: 750; }
+.look-dot { flex: none; width: 11px; height: 11px; border-radius: 50%; background: var(--sample); }
+.look-swatches { display: grid; grid-template-columns: repeat(9, 1fr); gap: 3px; padding: 4px; }
+.look-swatch { aspect-ratio: 1; padding: 0; border-radius: 50%; background: var(--sample); box-shadow: inset 0 0 0 1px var(--0xtagger-line); }
+.look-swatch:hover { background: var(--sample); transform: scale(1.12); }
+.look-swatch[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--0xtagger-panel), 0 0 0 3.5px var(--0xtagger-ink); }
+.look-custom { display: flex; align-items: center; gap: 8px; padding: 8px 4px 4px; border-top: 1px solid var(--0xtagger-line); margin-top: 4px; }
+#look-hue { flex: 1; min-width: 0; height: 10px; padding: 0; border: 0; border-radius: 5px; -webkit-appearance: none; appearance: none; background: linear-gradient(90deg in oklch longer hue, oklch(58% .17 0), oklch(58% .17 0)); }
+#look-hue::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--0xtagger-panel); box-shadow: 0 0 0 1.5px var(--0xtagger-ink); cursor: pointer; }
+#look-hex { width: 76px; flex: none; padding: 5px 7px; font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; }

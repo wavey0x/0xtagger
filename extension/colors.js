@@ -73,42 +73,129 @@ export const THEMES = Object.freeze({
   },
 });
 
-// How a tag is painted on a website. Each theme gives a name colour, the
-// colour it turns under the pointer, the edit glyph's two colours, and
-// optionally a highlighter stroke or a paint laid through the letters. The
-// light set sits on light websites and the dark set on dark ones; every name
-// colour clears 4.5:1 on the surface it is drawn for.
-const tagTheme = (label, light, dark) => ({ label, light, dark });
-const solid = (tag, tagHover, glyph, glyphHover = tagHover) => ({ tag, tagHover, glyph, glyphHover, glow: tint(glyphHover, 50) });
+// How a tag is painted on a website. A colour is chosen once and has to be
+// read on whatever page it lands on, so each choice becomes a pair: a version
+// for light pages and one for dark pages, each moved only as far in lightness
+// as it needs to clear 4.5:1 there. Hue and saturation stay the person's own.
+const toLinear = c => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+const toGamma = c => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
+const channels = hex => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16) / 255);
+const luminance = hex => {
+  const [r, g, b] = channels(hex).map(toLinear);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+export const contrast = (a, b) => {
+  const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (high + 0.05) / (low + 0.05);
+};
+function oklch(hex) {
+  const [r, g, b] = channels(hex).map(toLinear);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const L = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+  const A = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+  const B = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+  return { L, C: Math.hypot(A, B), H: Math.atan2(B, A) };
+}
+function linearRGB(L, C, H) {
+  const A = C * Math.cos(H), B = C * Math.sin(H);
+  const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3;
+  const m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3;
+  const s = (L - 0.0894841775 * A - 1.2914855480 * B) ** 3;
+  return [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s];
+}
+// The nearest colour a screen can show: saturation gives way before hue does.
+function hex({ L, C, H }) {
+  const fits = c => linearRGB(L, c, H).every(v => v >= -1e-4 && v <= 1 + 1e-4);
+  let low = 0, high = C;
+  if (!fits(C)) for (let step = 0; step < 24; step++) { const mid = (low + high) / 2; if (fits(mid)) low = mid; else high = mid; }
+  else low = C;
+  return '#' + linearRGB(L, low, H).map(v => Math.round(Math.min(1, Math.max(0, toGamma(v))) * 255)
+    .toString(16).padStart(2, '0')).join('');
+}
+// The surfaces a choice is held to. Dark pages are rarely as dark as black, so
+// the dark side is checked against a raised grey rather than the deepest one.
+const LIGHT_PAGE = '#ffffff';
+const DARK_PAGE = '#222222';
+const LEGIBLE = 4.6;
+// Move lightness towards `end` only until the colour reads on `page`.
+function legible(color, page, end) {
+  const start = oklch(color);
+  if (contrast(hex(start), page) >= LEGIBLE) return { ...start, hex: hex(start) };
+  let low = start.L, high = end;
+  for (let step = 0; step < 24; step++) {
+    const mid = (low + high) / 2;
+    if (contrast(hex({ ...start, L: mid }), page) >= LEGIBLE) high = mid; else low = mid;
+  }
+  return { ...start, L: high, hex: hex({ ...start, L: high }) };
+}
+// A lighter step for the pointer, kept only while it still reads.
+function lifted(shade, page, by) {
+  const next = hex({ ...shade, L: Math.min(0.97, shade.L + by) });
+  return contrast(next, page) >= LEGIBLE ? next : shade.hex;
+}
+// A colour from a turn of the hue wheel, at a lightness and strength that read
+// well before any page has to adjust them.
+export const fromHue = degrees => hex({ L: 0.58, C: 0.17, H: degrees * Math.PI / 180 });
+export const hueOf = color => Math.round(((oklch(color).H * 180 / Math.PI) + 360) % 360);
+export const isTagColor = value => /^#[0-9a-f]{6}$/.test(value);
 // Rainbow keeps one perceived lightness, so no hue shouts over another, and
 // tiles without a seam. On a dark page that is one even turn of the wheel at
-// 80% lightness, 10:1 on near-black. On a light page yellow and green cannot be
-// both bright and dark enough to read (at 55% lightness they turn olive), so
-// it sweeps teal, blue, violet, pink and coral and back, all 4.9:1 on white.
-const spectrum = (lightness, chroma) =>
-  `linear-gradient(90deg in oklch longer hue, oklch(${lightness}% ${chroma} 25), oklch(${lightness}% ${chroma} 25))`;
-const sweep = hues => {
-  const stops = [...hues, ...hues.slice(0, -1).reverse()].map(([hue, chroma]) => `oklch(55% ${chroma} ${hue})`);
+// 80% lightness. On a light page yellow and green cannot be both bright and
+// dark enough to read (at 55% lightness they turn olive), so it sweeps teal,
+// blue, violet, pink and coral and back.
+const spectrum = (alpha = 1) =>
+  `linear-gradient(90deg in oklch longer hue, oklch(80% .12 25 / ${alpha}), oklch(80% .12 25 / ${alpha}))`;
+const sweep = (alpha = 1) => {
+  const hues = [[195, .1], [255, .16], [300, .19], [350, .19], [30, .17]];
+  const stops = [...hues, ...hues.slice(0, -1).reverse()].map(([hue, chroma]) => `oklch(55% ${chroma} ${hue} / ${alpha})`);
   return `linear-gradient(90deg in oklch, ${stops.join(', ')})`;
 };
+const fill = color => `linear-gradient(${color}, ${color})`;
+// A highlighter stroke sits under page-coloured text, so it is a wash of the
+// colour rather than the colour itself, light enough for that text to read.
+const MARK_LIGHT = 45;
+const MARK_DARK = 38;
 
-export const TAG_THEMES = Object.freeze({
-  // The glow under the glyph stays the deep purple on either surface, as it
-  // always has; the other themes glow in their own hover colour.
-  amethyst: tagTheme('Amethyst',
-    { ...solid(accent, '#7846c5', accent), glow: tint(accent, 50) },
-    { ...solid(accentOnDark, '#c4b5fd', accentOnDark), glow: tint(accent, 50) }),
-  ink: tagTheme('Ink',
-    solid('#111111', '#111111', '#5f6670', '#111111'),
-    solid('#f4f4f5', '#ffffff', '#9aa3ad', '#f4f4f5')),
-  terminal: tagTheme('Terminal',
-    solid('#15803d', '#166534', '#15803d', '#166534'),
-    solid('#4ade80', '#86efac', '#4ade80', '#86efac')),
-  marker: tagTheme('Marker',
-    { ...solid('#111111', '#111111', '#a16207', '#854d0e'), mark: tint('#facc15', 55) },
-    { ...solid('#fafafa', '#ffffff', '#facc15', '#fde047'), mark: tint('#ca8a04', 50) }),
-  rainbow: tagTheme('Rainbow',
-    { ...solid('#7c3aed', '#7c3aed', '#be185d', '#9d174d'), paint: sweep([[195, .1], [255, .16], [300, .19], [350, .19], [30, .17]]) },
-    { ...solid('#a78bfa', '#a78bfa', '#f472b6', '#f9a8d4'), paint: spectrum(80, .12) }),
+export const TAG_COLORS = Object.freeze({ ink: 'Ink', rainbow: 'Rainbow' });
+export const DEFAULT_TAG_COLOR = accent;
+// Named starting points beside the free choice. The first is the original.
+export const TAG_SWATCHES = Object.freeze({
+  [accent]: 'Amethyst', '#2563eb': 'Blue', '#0d9488': 'Teal', '#16a34a': 'Green',
+  '#d97706': 'Amber', '#dc2626': 'Red', '#db2777': 'Pink',
 });
-export const DEFAULT_TAG_THEME = 'amethyst';
+
+// What every tag variable is for one colour choice, on each kind of page.
+// `paint` is a gradient laid through the letters; `mark` is the highlighter.
+export function tagPalette(color) {
+  if (color === 'ink') {
+    return {
+      light: { tag: '#111111', tagHover: '#111111', glyph: '#5f6670', glyphHover: '#111111', glow: tint('#111111', 30), mark: fill(tint('#111111', 14)), paint: 'none' },
+      dark: { tag: '#f4f4f5', tagHover: '#ffffff', glyph: '#9aa3ad', glyphHover: '#f4f4f5', glow: tint('#ffffff', 30), mark: fill(tint('#ffffff', 22)), paint: 'none' },
+    };
+  }
+  if (color === 'rainbow') {
+    return {
+      light: { tag: '#7c3aed', tagHover: '#7c3aed', glyph: '#be185d', glyphHover: '#9d174d', glow: tint('#be185d', 50), mark: sweep(.35), paint: sweep() },
+      dark: { tag: '#a78bfa', tagHover: '#a78bfa', glyph: '#f472b6', glyphHover: '#f9a8d4', glow: tint('#f472b6', 50), mark: spectrum(.32), paint: spectrum() },
+    };
+  }
+  // The original purple keeps the exact pair it was tuned with, glow included.
+  if (color === accent) {
+    return {
+      light: { tag: accent, tagHover: '#7846c5', glyph: accent, glyphHover: '#7846c5', glow: tint(accent, 50), mark: fill(tint(accent, MARK_LIGHT)), paint: 'none' },
+      dark: { tag: accentOnDark, tagHover: '#c4b5fd', glyph: accentOnDark, glyphHover: '#c4b5fd', glow: tint(accent, 50), mark: fill(tint(accentOnDark, MARK_DARK)), paint: 'none' },
+    };
+  }
+  const light = legible(color, LIGHT_PAGE, 0);
+  const dark = legible(color, DARK_PAGE, 1);
+  const lightHover = lifted(light, LIGHT_PAGE, 0.07);
+  const darkHover = lifted(dark, DARK_PAGE, 0.08);
+  return {
+    light: { tag: light.hex, tagHover: lightHover, glyph: light.hex, glyphHover: lightHover, glow: tint(light.hex, 50), mark: fill(tint(color, MARK_LIGHT)), paint: 'none' },
+    dark: { tag: dark.hex, tagHover: darkHover, glyph: dark.hex, glyphHover: darkHover, glow: tint(dark.hex, 50), mark: fill(tint(dark.hex, MARK_DARK)), paint: 'none' },
+  };
+}

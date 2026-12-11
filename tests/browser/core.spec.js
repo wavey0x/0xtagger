@@ -742,13 +742,16 @@ const legible = async (page, surface) => {
 };
 
 test('tags, tag buttons and editor controls stay legible on light and dark websites', async ({ page }) => {
-  // A website already on its surface when tagging starts, in every theme.
-  const { TAG_THEMES } = await import('../../extension/colors.js');
+  // A website already on its surface when tagging starts, in every style and
+  // in colours a person might pick that no page could read as they are.
+  const { TAG_STYLES } = await import('../../extension/look.js');
+  const { TAG_COLORS, TAG_SWATCHES } = await import('../../extension/colors.js');
+  const colors = [...Object.keys(TAG_COLORS), ...Object.keys(TAG_SWATCHES), '#ffff00', '#ffffff', '#000000', '#00ffff'];
   for (const [surface, colour] of [['light', '#ffffff'], ['dark', '#101113']]) {
     await start(page, { html: `<style>body{background:${colour}}</style>${wallets}` });
-    for (const theme of Object.keys(TAG_THEMES)) {
-      await page.evaluate(theme => window.controller.setLook({ theme }), theme);
-      await test.step(theme, () => legible(page, surface));
+    for (const style of Object.keys(TAG_STYLES)) for (const color of colors) {
+      await page.evaluate(look => window.controller.setLook(look), { style, color });
+      await test.step(`${style} ${color}`, () => legible(page, surface));
     }
   }
   // And a website that changes surface under tags already on the page.

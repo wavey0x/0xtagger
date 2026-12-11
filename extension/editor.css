@@ -171,7 +171,7 @@ header .close { margin-left: auto; }
 /* Under Rainbow the glyph turns through the wheel while it is pointed at. */
 @keyframes tagger-spectrum { from { filter: hue-rotate(0deg) drop-shadow(0 0 2px var(--0xtagger-tag-glow)); } to { filter: hue-rotate(360deg) drop-shadow(0 0 2px var(--0xtagger-tag-glow)); } }
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  :host([data-0xtagger-theme="rainbow"]) .inline-tag:hover svg { animation: tagger-spectrum 1.6s linear infinite; }
+  :host([data-0xtagger-paint]) .inline-tag:hover svg { animation: tagger-spectrum 1.6s linear infinite; }
 }
 
 /* The tick draws on rather than appearing: the whole of the confirmation is

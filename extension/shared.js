@@ -1,5 +1,4 @@
 import { scopeName } from './networks.js';
-import { TAG_THEMES, DEFAULT_TAG_THEME } from './colors.js';
 
 export const MAX_TAGS = 32;
 export const MAX_TAG_LENGTH = 80;
@@ -12,18 +11,6 @@ export function normalizeDescription(value = '') {
     throw new Error(`Descriptions must contain at most ${MAX_DESCRIPTION_LENGTH} characters and no control characters except tabs and line breaks.`);
   }
   return text;
-}
-
-// How tags look on websites: a palette and how heavily a name is set. L is
-// the original weight; S and M step it back for pages where tags should sit
-// closer to the site's own text.
-export const TAG_WEIGHTS = Object.freeze({ s: 'Light', m: 'Regular', l: 'Bold' });
-export const DEFAULT_LOOK = Object.freeze({ theme: DEFAULT_TAG_THEME, weight: 'l' });
-export function normalizeLook(value) {
-  return {
-    theme: Object.hasOwn(TAG_THEMES, value?.theme) ? value.theme : DEFAULT_LOOK.theme,
-    weight: Object.hasOwn(TAG_WEIGHTS, value?.weight) ? value.weight : DEFAULT_LOOK.weight,
-  };
 }
 
 // Marks every element 0xtagger adds to a page. Nothing carrying it is website

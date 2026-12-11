@@ -1,5 +1,6 @@
-import { hostPermission, normalizeLook, normalizeScope, parseAddress, TAG_WEIGHTS } from './shared.js';
-import { TAG_THEMES } from './colors.js';
+import { hostPermission, normalizeScope, parseAddress } from './shared.js';
+import { TAG_COLORS, TAG_SWATCHES, fromHue, hueOf, isTagColor, tagPalette } from './colors.js';
+import { TAG_STYLES, TAG_WEIGHTS, normalizeLook } from './look.js';
 import { $, rpc, emptyState, currentSnapshot, syncText, bookPicker, connectForm, watchBook, tooltips } from './ui.js';
 import { quickNetworks, scopeName } from './networks.js';
 import { checksumAddress } from './checksum.js';
@@ -394,35 +395,54 @@ $('#import-site').onclick = async () => {
   } catch (error) { tell(error); }
   finally { button.disabled = false; }
 };
-// One sample per theme and one per weight. A choice is shown at once and then
-// told to the worker, which passes it to every open page.
+// Three choices, each behind its own menu: style, color and thickness. Every
+// sample is drawn the way a tag would be, in the color chosen, so the menus
+// preview their own answer. A choice shows at once and is then told to the
+// worker, which passes it to every open page.
+const colorName = color => TAG_COLORS[color] || TAG_SWATCHES[color] || color;
+function sample(style, weight, set) {
+  const item = node('span', `look-sample look-sample-${style} look-weight-${weight}`, 'Ab');
+  item.style.setProperty('--sample', set.tag);
+  item.style.setProperty('--sample-mark', set.mark);
+  item.style.setProperty('--sample-paint', set.paint);
+  item.toggleAttribute('data-paint', set.paint !== 'none');
+  return item;
+}
+function option(label, checked, preview, pick) {
+  const button = node('button', 'quiet');
+  button.type = 'button';
+  button.setAttribute('role', 'menuitemradio');
+  button.setAttribute('aria-checked', String(checked));
+  button.append(preview, node('span', '', label));
+  button.onclick = pick;
+  return button;
+}
 function renderLook() {
-  const scheme = theme.matches ? 'dark' : 'light';
-  const themes = $('#look-theme');
-  themes.replaceChildren(...Object.entries(TAG_THEMES).map(([name, { label, ...sets }]) => {
-    const set = sets[scheme];
-    const button = node('button', `quiet look-theme look-${name}`, 'Ab');
+  const set = tagPalette(look.color)[theme.matches ? 'dark' : 'light'];
+  $('#look-style span').replaceChildren(sample(look.style, look.weight, set), node('b', '', TAG_STYLES[look.style]));
+  $('#look-weight span').replaceChildren(node('b', `look-weight-${look.weight}`, TAG_WEIGHTS[look.weight]));
+  const dot = node('i', 'look-dot');
+  dot.style.setProperty('--sample', look.color === 'rainbow' ? set.paint : `linear-gradient(${set.tag}, ${set.tag})`);
+  $('#look-color span').replaceChildren(dot, node('b', '', colorName(look.color)));
+  $('#look-style-menu').replaceChildren(...Object.entries(TAG_STYLES).map(([style, label]) =>
+    option(label, look.style === style, sample(style, look.weight, set), () => { $('#look-style-menu').hidePopover(); choose({ style }); })));
+  $('#look-weight-menu').replaceChildren(...Object.entries(TAG_WEIGHTS).map(([weight, label]) =>
+    option(label, look.weight === weight, sample(look.style, weight, set), () => { $('#look-weight-menu').hidePopover(); choose({ weight }); })));
+  $('#look-swatches').replaceChildren(...[...Object.keys(TAG_COLORS), ...Object.keys(TAG_SWATCHES)].map(color => {
+    const shade = tagPalette(color)[theme.matches ? 'dark' : 'light'];
+    const button = node('button', 'quiet look-swatch');
     button.type = 'button';
-    button.setAttribute('role', 'radio');
-    button.setAttribute('aria-checked', String(look.theme === name));
-    button.setAttribute('aria-label', label);
-    button.dataset.tip = label;
-    button.style.setProperty('--sample', set.tag);
-    button.style.setProperty('--sample-mark', set.mark || 'transparent');
-    button.style.setProperty('--sample-paint', set.paint || 'none');
-    button.onclick = () => choose({ theme: name });
+    button.setAttribute('aria-pressed', String(look.color === color));
+    button.setAttribute('aria-label', colorName(color));
+    button.dataset.tip = colorName(color);
+    button.style.setProperty('--sample', color === 'rainbow' ? shade.paint : `linear-gradient(${shade.tag}, ${shade.tag})`);
+    button.onclick = () => { $('#look-color-menu').hidePopover(); choose({ color }); };
     return button;
   }));
-  $('#look-weight').replaceChildren(...Object.entries(TAG_WEIGHTS).map(([weight, label]) => {
-    const button = node('button', `quiet look-weight look-weight-${weight}`, weight.toUpperCase());
-    button.type = 'button';
-    button.setAttribute('role', 'radio');
-    button.setAttribute('aria-checked', String(look.weight === weight));
-    button.setAttribute('aria-label', label);
-    button.dataset.tip = label;
-    button.onclick = () => choose({ weight });
-    return button;
-  }));
+  if (isTagColor(look.color)) {
+    $('#look-hue').value = String(hueOf(look.color));
+    if (document.activeElement !== $('#look-hex')) $('#look-hex').value = look.color;
+  } else if (document.activeElement !== $('#look-hex')) $('#look-hex').value = '';
 }
 async function choose(change) {
   const previous = look;
@@ -430,6 +450,24 @@ async function choose(change) {
   renderLook();
   try { look = (await rpc({ type: 'Look', look })).look; renderLook(); }
   catch (error) { look = previous; renderLook(); tell(error); }
+}
+// The free choice: a turn of the hue wheel, or any hex. Dragging previews in
+// the popup at once; the pages hear it when the drag settles.
+$('#look-hue').oninput = event => { look = normalizeLook({ ...look, color: fromHue(Number(event.target.value)) }); renderLook(); };
+$('#look-hue').onchange = event => choose({ color: fromHue(Number(event.target.value)) });
+$('#look-hex').onchange = event => {
+  const value = event.target.value.trim().toLowerCase().replace(/^#?/, '#');
+  if (isTagColor(value)) choose({ color: value }); else renderLook();
+};
+for (const id of ['style', 'color', 'weight']) {
+  const menu = $(`#look-${id}-menu`);
+  // A browser popup is only as tall as its document, and a menu in the top
+  // layer adds nothing to it, so an open menu asks the page for its room.
+  menu.addEventListener('toggle', event => {
+    $(`#look-${id}`).setAttribute('aria-expanded', String(event.newState === 'open'));
+    document.body.style.minHeight = event.newState === 'open'
+      ? `${Math.ceil(menu.getBoundingClientRect().bottom + scrollY + 20)}px` : '';
+  });
 }
 theme.addEventListener('change', renderLook);
 renderLook();

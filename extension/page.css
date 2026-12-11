@@ -95,60 +95,83 @@ a[data-0xtagger-tag], code[data-0xtagger-tag] {
 :root[data-0xtagger-weight="s"] { --0xtagger-tag-weight: 450; --0xtagger-tag-size: 13px; }
 :root[data-0xtagger-weight="m"] { --0xtagger-tag-weight: 600; --0xtagger-tag-size: 14px; }
 
-/* Ink: the site's own colour, so only weight marks a name as yours. The
-   pointer draws an underline up into place. */
-:root[data-0xtagger-theme="ink"] [data-0xtagger-tag]::before {
-  text-decoration: underline 1.5px transparent;
-  text-underline-offset: .45em;
-}
-:root[data-0xtagger-theme="ink"] [data-0xtagger-tag]:hover::before {
-  text-decoration-color: currentColor;
-  text-underline-offset: .2em;
-}
+/* Style: how a name is set, whatever its colour. */
 
-/* Terminal: monospace green, and a block cursor that blinks after the name
-   under the pointer. Its cell is kept clear at rest so nothing moves when it
-   appears. */
-:root[data-0xtagger-theme="terminal"] {
-  --0xtagger-tag-font: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-:root[data-0xtagger-theme="terminal"] [data-0xtagger-tag]::before {
-  padding-inline-end: .8ch;
-  background: linear-gradient(currentColor, currentColor) no-repeat right center / 0 0;
-}
-:root[data-0xtagger-theme="terminal"] [data-0xtagger-tag]:hover::before {
-  background-size: .6ch 1.05em;
-  animation: tagger-caret 1s steps(1, end) infinite;
-}
-@keyframes tagger-caret { 50% { background-size: 0 0; } }
-
-/* Marker: a highlighter stroke under the lower half of the name, which floods
-   the whole name under the pointer. */
-:root[data-0xtagger-theme="marker"] [data-0xtagger-tag]::before {
-  background: linear-gradient(var(--0xtagger-tag-mark), var(--0xtagger-tag-mark)) no-repeat left bottom / 100% 45%;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
-}
-:root[data-0xtagger-theme="marker"] [data-0xtagger-tag]:hover::before {
-  background-size: 100% 100%;
-}
-
-/* Rainbow: one even turn of the wheel laid through the letters. It repeats
-   every few words, so long and short names share one rhythm down a column;
-   under the pointer the colours flow along the name. */
-:root[data-0xtagger-theme="rainbow"] [data-0xtagger-tag]::before {
-  background: var(--0xtagger-tag-paint) repeat-x 0 0 / 10em 100%;
+/* Rainbow is a colour laid through the letters rather than one ink, in every
+   style but Marker, where it is the highlighter instead. It repeats every few
+   words, so long and short names share one rhythm down a column. Terminal
+   lays it under its cursor below. */
+:root[data-0xtagger-paint]:not([data-0xtagger-style="marker"], [data-0xtagger-style="terminal"]) [data-0xtagger-tag]::before {
+  background-image: var(--0xtagger-tag-paint);
+  background-repeat: repeat-x;
+  background-position: 0 0;
+  background-size: 10em 100%;
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
 }
-:root[data-0xtagger-theme="rainbow"] [data-0xtagger-tag]:hover::before {
+:root[data-0xtagger-paint]:not([data-0xtagger-style="marker"], [data-0xtagger-style="terminal"]) [data-0xtagger-tag]:hover::before {
   animation: tagger-flow 2s linear infinite;
 }
 @keyframes tagger-flow { to { background-position: -10em 0; } }
 
+/* Underline: a faint line under the name at rest, drawn up firm and full
+   colour under the pointer. */
+:root[data-0xtagger-style="underline"] [data-0xtagger-tag]::before {
+  text-decoration: underline 1px color-mix(in srgb, var(--0xtagger-tag) 40%, transparent);
+  text-underline-offset: .32em;
+}
+:root[data-0xtagger-style="underline"] [data-0xtagger-tag]:hover::before {
+  text-decoration-thickness: 2px;
+  text-decoration-color: var(--0xtagger-tag-hover);
+  text-underline-offset: .18em;
+}
+
+/* Terminal: monospace, and a block cursor that blinks after the name under
+   the pointer. Its cell is kept clear at rest so nothing moves when it
+   appears. The cursor is its own layer, so it shows over Rainbow's letters. */
+:root[data-0xtagger-style="terminal"] {
+  --0xtagger-tag-font: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+:root[data-0xtagger-style="terminal"] [data-0xtagger-tag]::before {
+  padding-inline-end: .8ch;
+  background-image: linear-gradient(var(--0xtagger-tag), var(--0xtagger-tag)), var(--0xtagger-text-paint, none);
+  background-repeat: no-repeat, repeat-x;
+  background-position: right center, 0 0;
+  background-size: 0 0, 10em 100%;
+  -webkit-background-clip: border-box, text;
+  background-clip: border-box, text;
+}
+:root[data-0xtagger-style="terminal"][data-0xtagger-paint] {
+  --0xtagger-text-paint: var(--0xtagger-tag-paint);
+}
+:root[data-0xtagger-style="terminal"][data-0xtagger-paint] [data-0xtagger-tag]::before {
+  -webkit-text-fill-color: transparent;
+}
+:root[data-0xtagger-style="terminal"] [data-0xtagger-tag]:hover::before {
+  background-size: .6ch 1.05em, 10em 100%;
+  animation: tagger-caret 1s steps(1, end) infinite;
+}
+:root[data-0xtagger-style="terminal"][data-0xtagger-paint] [data-0xtagger-tag]:hover::before {
+  animation: tagger-caret 1s steps(1, end) infinite, tagger-flow-behind 2s linear infinite;
+}
+@keyframes tagger-caret { 50% { background-size: 0 0, 10em 100%; } }
+@keyframes tagger-flow-behind { to { background-position: right center, -10em 0; } }
+
+/* Marker: the name in the page's own ink over a highlighter stroke of the
+   colour, which floods the whole name under the pointer. */
+:root[data-0xtagger-style="marker"] [data-0xtagger-tag]::before {
+  color: var(--0xtagger-ink);
+  background: var(--0xtagger-tag-mark) no-repeat left bottom / 100% 45%;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+:root[data-0xtagger-style="marker"] [data-0xtagger-tag]:hover::before {
+  color: var(--0xtagger-ink);
+  background-size: 100% 100%;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  [data-0xtagger-tag]::before { transition: none; }
-  [data-0xtagger-tag]:hover::before { animation: none; }
-  :root[data-0xtagger-theme="terminal"] [data-0xtagger-tag]:hover::before { background-size: .6ch 1.05em; }
+  [data-0xtagger-tag]::before, [data-0xtagger-tag]:hover::before { transition: none; }
+  [data-0xtagger-tag]:hover::before { animation: none !important; }
 }

@@ -1,6 +1,7 @@
 import { COLORS } from './colors.js';
 import { createStore } from './store.js';
-import { hostPermission, normalizeLook, validateImport } from './shared.js';
+import { hostPermission, validateImport } from './shared.js';
+import { normalizeLook } from './look.js';
 
 let sites = {};
 let look = normalizeLook();
