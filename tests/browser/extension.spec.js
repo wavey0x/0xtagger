@@ -447,6 +447,8 @@ test('installed extension: a book that works with no setup, moving it to a serve
     await readerPopup.goto(`chrome-extension://${id}/popup.html`);
     await readerPopup.locator('#lookup').fill('0x' + 'fe'.repeat(20));
     await expect(readerPopup.locator('#lookup-status')).toContainText('No saved names');
+    await expect(readerPopup.locator('#lookup-result')).toContainText('This book is read only');
+    await expect(readerPopup.locator('#sync')).toContainText('Read only');
     await expect(readerPopup.getByRole('button', { name: 'Add tags' })).toHaveCount(0);
     await expect(website.getByRole('button', { name: 'Edit wallet tags' })).toHaveCount(0);
 
@@ -501,6 +503,24 @@ test('popup finder searches, copies and adds an address in a chosen scope', asyn
     expect(await site.evaluate(() => navigator.clipboard.readText())).toBe(display);
     await popup.bringToFront();
 
+    // A paste while the worker wakes must find the saved record, never
+    // offering to create it in the meantime or dropping the user's input.
+    await popup.addInitScript(() => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      const ready = new Promise(resolve => { window.releaseBook = resolve; });
+      chrome.runtime.sendMessage = async message => {
+        if (message.type === 'State') await ready;
+        return send(message);
+      };
+    });
+    await popup.reload();
+    await expect(lookup).toBeFocused();
+    await popup.keyboard.insertText(display);
+    await expect(popup.getByRole('button', { name: 'Add tags' })).toHaveCount(0);
+    await popup.evaluate(() => window.releaseBook());
+    await expect(popup.locator('.lookup-item')).toContainText('Base payroll');
+    await expect(lookup).toHaveValue(display);
+
     await lookup.fill('payroll');
     await expect(popup.locator('.lookup-item')).toHaveCount(1);
     await expect(popup.locator('.lookup-item'))
@@ -514,6 +534,25 @@ test('popup finder searches, copies and adds an address in a chosen scope', asyn
     await expect(popup.locator('#lookup-result .lookup-item')).toContainText('Base');
     await expect(popup.locator('#lookup-result .lookup-item'))
       .toHaveAccessibleName('Base payroll, Base, Edit tags');
+    await lookup.press('Escape');
+    await expect(lookup).toHaveValue('payroll');
+    await lookup.press('Enter');
+    await expect(lookup).toHaveValue(display);
+    // Dismissal must never write this draft, even if the user closes with
+    // the header button. An explicit Save goes to the same address and chain.
+    const currentTags = () => popup.evaluate(async () => {
+      const { result } = await chrome.runtime.sendMessage({ type: 'State' });
+      return result.state.records.map(({ address, scope, tags }) => ({ address, scope, tags }));
+    });
+    for (const action of ['Close editor', 'Cancel', 'Escape', 'Save']) {
+      await popup.locator('.lookup-item').click();
+      const tag = popup.getByRole('textbox', { name: 'Tag 1' });
+      await tag.fill('Revised payroll');
+      if (action === 'Escape') await tag.press('Escape');
+      else await popup.getByRole('button', { name: action, exact: true }).click();
+      await expect(popup.locator('#home')).toBeVisible();
+      expect(await currentTags()).toEqual([{ address, scope: 'eip155:8453', tags: [action === 'Save' ? 'Revised payroll' : 'Base payroll'] }]);
+    }
 
     const addGlobal = await popup.evaluate(async at => {
       const state = (await chrome.runtime.sendMessage({ type: 'State' })).result.state;
@@ -527,7 +566,7 @@ test('popup finder searches, copies and adds an address in a chosen scope', asyn
     await expect(popup.locator('#lookup-result .lookup-item')).toHaveCount(2);
     await expect(popup.locator('#lookup-result .lookup-item').first()).toContainText('Everywhere');
     await expect(popup.locator('#lookup-result .lookup-item').first()).toContainText('Other networks');
-    await expect(popup.locator('#lookup-result .lookup-item').nth(1)).toContainText('Base payroll');
+    await expect(popup.locator('#lookup-result .lookup-item').nth(1)).toContainText('Revised payroll');
     await expect(popup.locator('#lookup-result .lookup-item').nth(1).locator('small')).toHaveText('Base');
     await expect(popup.locator('#lookup-result .more-count')).toHaveText('+1');
     await popup.locator('#lookup-result .lookup-item').first().click();
@@ -821,15 +860,181 @@ test('installed extension: a file is reviewed before it lands, and a page cannot
   }
 });
 
-test('installed extension: descriptions stay in trusted views through reads, updates, saves and conflicts', async () => {
-  const profile = await mkdtemp(path.join(tmpdir(), '0xtagger-descriptions-'));
+async function localExtension(profile) {
   const extension = path.join(profile, 'extension');
   await cp(path.resolve('extension'), extension, { recursive: true });
   const manifest = JSON.parse(await readFile(path.join(extension, 'manifest.json'), 'utf8'));
   manifest.host_permissions = ['http://127.0.0.1/*'];
   await writeFile(path.join(extension, 'manifest.json'), JSON.stringify(manifest));
-  const context = await chromium.launchPersistentContext(profile, { ...testBrowserLaunchOptions(), channel: 'chromium', headless: true,
+  return chromium.launchPersistentContext(profile, { ...testBrowserLaunchOptions(), channel: 'chromium', headless: true,
     args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`] });
+}
+
+test('site access stays separate from live wallet matches and the active book', async () => {
+  const profile = await mkdtemp(path.join(tmpdir(), '0xtagger-site-'));
+  const context = await localExtension(profile);
+  try {
+    const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
+    const site = context.pages()[0];
+    await site.goto('http://127.0.0.1:8719/tests/fixtures/frame.html');
+    const popup = await context.newPage();
+    await site.bringToFront();
+    await popup.goto(new URL('popup.html', worker.url()).href);
+    const toggle = popup.getByRole('switch', { name: 'Show my tags on this website' });
+    const status = popup.locator('#site-status');
+    await expect(toggle).not.toBeChecked();
+    // The native permission prompt is outside Playwright. Decline once,
+    // then let the actual loopback grant and registration take effect.
+    await popup.evaluate(() => {
+      const request = chrome.permissions.request.bind(chrome.permissions);
+      chrome.permissions.request = async args => {
+        window.asked = args;
+        chrome.permissions.request = request;
+        return false;
+      };
+    });
+    await toggle.click();
+    await expect(status).toContainText('Access declined');
+    expect(await popup.evaluate(() => window.asked)).toEqual({ origins: ['http://127.0.0.1/*'] });
+    expect(await worker.evaluate(() => chrome.storage.session.get('pendingSite'))).toEqual({});
+    await expect(toggle).not.toBeChecked();
+    await expect(site.locator('[data-0xtagger-address]')).toHaveCount(0);
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+    await expect(status).toHaveText('1 wallet found · No matching tags');
+    // A second display of a wallet does not double its count.
+    await site.evaluate(at => {
+      for (const text of [at, '0x' + 'cd'.repeat(20)]) {
+        const link = document.createElement('a');
+        link.href = '#duplicate'; link.textContent = text;
+        document.querySelector('main').append(link);
+      }
+    }, address);
+    await expect(site.locator('[data-0xtagger-address]')).toHaveCount(3);
+    await expect(status).toHaveText('2 wallets found · No matching tags');
+    await popup.evaluate(async address => {
+      const { result } = await chrome.runtime.sendMessage({ type: 'State' });
+      await chrome.runtime.sendMessage({ type: 'Save', draft: {
+        address, book: result.state.activeBook, scope: 'global', tags: ['Treasury'], version: null,
+      } });
+    }, address);
+    await expect(status).toHaveText('1 of 2 wallets tagged');
+    await expect(site.locator('[data-0xtagger-tag="Treasury"]')).toHaveCount(2);
+    await site.getByRole('button', { name: 'Edit wallet tags' }).first().click();
+    await site.getByRole('switch', { name: 'Show my tags for this address' }).click();
+    await expect(status).toHaveText('0 of 2 wallets tagged · 1 hidden');
+    await site.keyboard.press('Escape');
+    await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'AddBook', name: 'Other', storage: { kind: 'device' } }));
+    await expect(status).toHaveText('2 wallets found · No matching tags');
+    await site.evaluate(() => document.querySelector('main').replaceChildren());
+    await expect(status).toHaveText('No wallet addresses found');
+    await expect(toggle).toBeChecked();
+    await toggle.click();
+    await expect(toggle).not.toBeChecked();
+    await expect(status).toHaveText('Tags off on this site');
+  } finally {
+    await context.close();
+    await rm(profile, { recursive: true, force: true });
+  }
+});
+
+test('an enabled tab that missed registration recovers without blocking popup search', async () => {
+  const profile = await mkdtemp(path.join(tmpdir(), '0xtagger-startup-'));
+  const context = await localExtension(profile);
+  try {
+    const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
+    const site = context.pages()[0];
+    await site.goto('http://127.0.0.1:8719/tests/fixtures/frame.html');
+    const popup = await context.newPage();
+    await site.bringToFront();
+    await popup.goto(new URL('popup.html', worker.url()).href);
+    await expect(popup.locator('#location')).toHaveText('default');
+    await popup.evaluate(async address => {
+      const { result } = await chrome.runtime.sendMessage({ type: 'State' });
+      await chrome.runtime.sendMessage({ type: 'Save', draft: {
+        address, book: result.state.activeBook, scope: 'global', tags: ['Saved wallet'], version: null,
+      } });
+    }, address);
+    await popup.locator('#site-toggle').click();
+    const wallet = site.locator('#wallet');
+    await expect(wallet).toHaveAttribute('data-0xtagger-tag', 'Saved wallet');
+
+    // Load the next document before Chrome has the registration. Hold its
+    // status reply until after the popup has answered a real lookup.
+    await worker.evaluate(async () => {
+      const scripts = await chrome.scripting.getRegisteredContentScripts();
+      await chrome.scripting.unregisterContentScripts();
+      const send = chrome.tabs.sendMessage.bind(chrome.tabs);
+      const gate = new Promise(resolve => { globalThis.release = resolve; });
+      chrome.tabs.sendMessage = async (tabId, message, options) => {
+        if (message.type === 'Status') await gate;
+        return send(tabId, message, options);
+      };
+      globalThis.restore = () => chrome.scripting.registerContentScripts(scripts);
+    });
+    await site.reload();
+    await worker.evaluate(() => globalThis.restore());
+    await popup.reload();
+    await expect(popup.locator('#site-toggle')).toBeChecked();
+    await popup.locator('#lookup').fill(address);
+    await expect(popup.locator('.lookup-item')).toContainText('Saved wallet');
+    await expect(wallet).not.toHaveAttribute('data-0xtagger-address');
+    await worker.evaluate(() => globalThis.release());
+    await expect(wallet).toHaveAttribute('data-0xtagger-tag', 'Saved wallet');
+    await expect(site.getByRole('button', { name: 'Edit wallet tags' })).toHaveCount(1);
+    await expect(wallet).toHaveText(address);
+    await expect(popup.locator('#lookup')).toHaveValue(address);
+    await popup.locator('#lookup').press('Escape');
+    await expect(popup.locator('#site-status')).toHaveText('1 of 1 wallet tagged');
+  } finally {
+    await context.close();
+    await rm(profile, { recursive: true, force: true });
+  }
+});
+
+test('popup rejects incomplete appearance settings on open and save without losing access to the book', async () => {
+  const profile = await mkdtemp(path.join(tmpdir(), '0xtagger-settings-'));
+  const context = await localExtension(profile);
+  try {
+    const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
+    const popup = await context.newPage();
+    // Simulate a running worker that cannot return the popup's full choice.
+    // Drop the color from a save reply first, then from the initial read.
+    await popup.addInitScript(() => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      chrome.runtime.sendMessage = async message => {
+        const reply = await send(message);
+        if (message.type === 'Look' || (message.type === 'State' && sessionStorage.incomplete)) {
+          delete reply.result.look.color;
+        }
+        return reply;
+      };
+    });
+    await popup.goto(new URL('popup.html', worker.url()).href);
+    await popup.getByRole('button', { name: 'Appearance' }).click();
+    await popup.getByLabel('Weight').selectOption({ label: 'Thin' });
+    const reload = popup.getByRole('button', { name: 'Reload 0xtagger' });
+    await expect(reload).toBeVisible();
+    await expect(popup.locator('#message')).toBeEmpty();
+    await popup.evaluate(() => { sessionStorage.incomplete = 'yes'; });
+    await popup.reload();
+    await expect(reload).toBeVisible();
+    await expect(popup.locator('#look-weight')).toBeHidden();
+    await expect(popup.locator('#location')).toHaveText('default');
+    await popup.evaluate(() => sessionStorage.clear());
+    await popup.reload();
+    await popup.getByRole('button', { name: 'Appearance' }).click();
+    await expect(popup.getByLabel('Weight')).toHaveValue('s');
+    await expect(reload).toBeHidden();
+  } finally {
+    await context.close();
+    await rm(profile, { recursive: true, force: true });
+  }
+});
+
+test('installed extension: descriptions stay in trusted views through reads, updates, saves and conflicts', async () => {
+  const profile = await mkdtemp(path.join(tmpdir(), '0xtagger-descriptions-'));
+  const context = await localExtension(profile);
   try {
     const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
     const id = worker.url().split('/')[2];

@@ -4,44 +4,51 @@
 <body>
   <main>
     <section id="home" class="panel">
-      <header class="view-heading"><h1 class="brand" aria-label="0xtagger"><img class="brand-mark" src="icons/mark.svg" alt="0x">tagger</h1></header>
-      <!-- The field is why the popup opens, so it leads and holds the focus.
-           Its placeholder already says what it takes; a heading would repeat it. -->
+      <header class="view-heading">
+        <h1 class="brand" aria-label="0xtagger"><img class="brand-mark" src="icons/mark.svg" alt="0x">tagger</h1>
+        <button id="results-back" class="quiet back" hidden>Results</button>
+        <button id="appearance" class="quiet" disabled><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2 5h3m3 0h6M2 11h6m3 0h3"/><circle cx="6.5" cy="5" r="1.5"/><circle cx="9.5" cy="11" r="1.5"/></svg>Appearance</button>
+      </header>
       <section class="finder" aria-label="Find or add an address">
-        <div class="lookup-field"><input id="lookup" type="text" placeholder="Search tags or paste 0x address" autocomplete="off" spellcheck="false" data-bwignore="true"><button id="lookup-copy" type="button" class="quiet" aria-label="Copy address" hidden></button><button id="lookup-clear" type="button" class="quiet" aria-label="Clear search" hidden>×</button></div>
+        <div class="lookup-field">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="5"/><path d="m11 11 3 3"/></svg>
+          <textarea id="lookup" rows="1" aria-multiline="false" aria-label="Search tags or paste 0x address" placeholder="Search tags or paste 0x address" autocomplete="off" spellcheck="false" data-bwignore="true"></textarea>
+          <button id="lookup-copy" type="button" class="quiet icon" aria-label="Copy address" hidden></button>
+          <button id="lookup-clear" type="button" class="quiet icon" aria-label="Clear search" hidden>×</button>
+        </div>
         <p id="lookup-status" class="sr-only" role="status"></p>
         <div id="lookup-result"></div>
       </section>
-      <section class="site">
-        <strong id="site-name"></strong>
-        <button id="site-toggle" class="switch" role="switch" aria-checked="false" aria-label="Show my tags on this website" aria-describedby="site-name"><span></span></button>
-      </section>
-      <!-- How tags look on every website: each swatch is a sample in its own
-           paint, so the row needs no names to be read. -->
-      <section class="look" aria-label="How tags look">
-        <button id="look-style" class="look-pick" aria-haspopup="menu" aria-expanded="false" popovertarget="look-style-menu"><small>Style</small><span></span></button>
-        <button id="look-color" class="look-pick" aria-haspopup="dialog" aria-expanded="false" popovertarget="look-color-menu"><small>Color</small><span></span></button>
-        <button id="look-weight" class="look-pick" aria-haspopup="menu" aria-expanded="false" popovertarget="look-weight-menu"><small>Thickness</small><span></span></button>
-        <div id="look-style-menu" class="look-menu" popover role="menu" aria-label="Tag style"></div>
-        <div id="look-color-menu" class="look-menu" popover role="dialog" aria-label="Tag color">
-          <div id="look-swatches" class="look-swatches"></div>
-          <div class="look-custom">
-            <input id="look-hue" type="range" min="0" max="359" step="1" aria-label="Hue">
-            <input id="look-hex" type="text" maxlength="7" spellcheck="false" autocomplete="off" aria-label="Hex color" data-bwignore="true">
-          </div>
+      <section class="site" hidden>
+        <div class="site-line">
+          <div><strong id="site-name"></strong><div id="site-status" class="muted" role="status"></div></div>
+          <button id="site-toggle" class="switch" role="switch" aria-checked="false" aria-label="Show my tags on this website" aria-describedby="site-name site-status"><span></span></button>
         </div>
-        <div id="look-weight-menu" class="look-menu" popover role="menu" aria-label="Tag thickness"></div>
+        <button id="retry" class="quiet accent" hidden>Retry</button>
+        <button id="import-site" class="quiet accent" hidden></button>
       </section>
-      <button id="import-site" class="quiet import-site" hidden></button>
-      <div id="adapter-warning" hidden><p></p><button id="retry" class="quiet">Retry</button><button id="disable" class="quiet">Turn off</button></div>
-      <!-- Which book, and how fresh: context for everything above, so it sits
-           under it rather than over it. -->
-      <div class="book-line">
-        <button id="location" aria-label="Where your book is kept" aria-haspopup="menu" aria-expanded="false" popovertarget="location-menu"><span>On this device</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
-        <div id="location-menu" popover role="menu" aria-label="Where to keep your book"></div>
-        <span id="sync" class="muted" role="status"></span>
+      <div id="adapter-warning" hidden><p>Save any open drafts before reloading 0xtagger. Then refresh this tab.</p><button id="reload" class="quiet">Reload 0xtagger</button></div>
+      <footer class="book-line">
+        <div class="current-book">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M6.3 2.7h5.9a1.5 1.5 0 0 1 1.5 1.5v7.6a1.5 1.5 0 0 1-1.5 1.5H6.3Z"/><path d="M3.4 5.3h2.9M3.4 8h2.9M3.4 10.7h2.9"/></svg>
+          <button id="location" aria-label="Address book" aria-describedby="sync" aria-haspopup="menu" aria-expanded="false" popovertarget="location-menu" disabled><span>Address book</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
+          <span id="sync" class="muted" role="status"></span>
+        </div>
+        <div id="location-menu" popover role="menu" aria-label="Address books"></div>
+        <button id="open-book" class="quiet accent" aria-label="Open address book">Open book<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="m4 12 8-8M4 4h8v8"/></svg></button>
+      </footer>
+    </section>
+    <section id="look" class="panel" hidden>
+      <header class="view-heading"><button id="look-back" class="quiet back" aria-label="Back from Appearance">Appearance</button><span class="muted">All sites</span></header>
+      <div class="preview"><span class="muted">Wallet</span><span id="look-preview"></span></div>
+      <label>Style<select id="look-style"></select></label>
+      <label>Weight<select id="look-weight"></select></label>
+      <div class="color-heading">Color<span class="muted" id="color-name"></span></div>
+      <div id="look-swatches" class="look-swatches" role="group" aria-label="Tag color"></div>
+      <div class="look-custom">
+        <input id="look-hue" type="range" min="0" max="359" step="1" aria-label="Hue">
+        <input id="look-hex" type="text" maxlength="7" spellcheck="false" autocomplete="off" aria-label="Hex color" placeholder="#rrggbb">
       </div>
-      <button id="open-book" class="open-book quiet"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.3 2.7h5.9a1.5 1.5 0 0 1 1.5 1.5v7.6a1.5 1.5 0 0 1-1.5 1.5H6.3Z"/><path d="M3.4 5.3h2.9M3.4 8h2.9M3.4 10.7h2.9"/></svg><span>Open address book</span><svg class="go" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 12 8-8M4 4h8v8"/></svg></button>
     </section>
     <section id="server" class="panel" hidden></section>
     <div id="editor-host" hidden></div>

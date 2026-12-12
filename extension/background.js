@@ -17,30 +17,34 @@ function siteOrigin(value) {
 }
 const scriptId = origin => 'site-' + [...origin].map(char => char.charCodeAt(0).toString(16)).join('');
 
-async function register(origin) {
-  const id = scriptId(origin);
-  const script = {
-    id, matches: [hostPermission(origin)], js: ['content.js'], css: ['colors.css', 'page.css'],
-    runAt: 'document_idle', allFrames: true, persistAcrossSessions: true,
-  };
-  if ((await chrome.scripting.getRegisteredContentScripts({ ids: [id] })).length) {
-    await chrome.scripting.updateContentScripts([script]);
-  } else await chrome.scripting.registerContentScripts([script]);
+const siteScript = origin => ({
+  id: scriptId(origin), matches: [hostPermission(origin)], js: ['content.js'], css: ['colors.css', 'page.css'],
+  runAt: 'document_idle', allFrames: true, persistAcrossSessions: true,
+});
+
+// Registrations survive a sleeping worker. Check permissions in parallel and
+// restore any missing registrations together, before more tabs finish loading.
+async function restoreSites() {
+  const origins = Object.keys(sites);
+  await Promise.all(origins.map(async origin => {
+    if (!sites[origin] || !await chrome.permissions.contains({ origins: [hostPermission(origin)] })) delete sites[origin];
+  }));
+  const enabled = Object.keys(sites);
+  const missing = new Map(enabled.map(origin => [scriptId(origin), origin]));
+  const obsolete = [];
+  for (const { id } of await chrome.scripting.getRegisteredContentScripts()) {
+    if (!missing.delete(id)) obsolete.push(id);
+  }
+  if (missing.size) await chrome.scripting.registerContentScripts([...missing.values()].map(siteScript));
+  if (obsolete.length) await chrome.scripting.unregisterContentScripts({ ids: obsolete });
+  if (origins.length !== enabled.length) await chrome.storage.local.set({ sites });
 }
 
 async function initialize() {
   await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   ({ sites = {}, look } = await chrome.storage.local.get(['sites', 'look']));
   look = normalizeLook(look);
-  await store.init();
-  for (const origin of Object.keys(sites)) {
-    if (sites[origin] && await chrome.permissions.contains({ origins: [hostPermission(origin)] })) await register(origin);
-    else delete sites[origin];
-  }
-  await chrome.storage.local.set({ sites });
-  const ids = (await chrome.scripting.getRegisteredContentScripts()).filter(script =>
-    !Object.keys(sites).some(origin => sites[origin] && script.id === scriptId(origin))).map(script => script.id);
-  if (ids.length) await chrome.scripting.unregisterContentScripts({ ids });
+  await Promise.all([store.init(), restoreSites()]);
   // A backstop, not a metronome: the pulls that matter are the ones a person
   // is about to look at, and those are asked for by name below.
   if (!await chrome.alarms.get('sync')) await chrome.alarms.create('sync', { periodInMinutes: 5 });
@@ -54,9 +58,10 @@ async function send(tabId, message, options = { frameId: 0 }) {
   try { return await chrome.tabs.sendMessage(tabId, message, options); } catch { return null; }
 }
 async function updateAction(tabId, value) {
+  if (value || health.has(tabId)) chrome.runtime.sendMessage({ type: 'TabHealth', tabId, health: value }).catch(() => {});
   if (value) health.set(tabId, value); else health.delete(tabId);
   const active = value?.status === 'ready';
-  const paused = value?.status === 'stale';
+  const paused = value?.status === 'stale' || value?.status === 'reload';
   const icon = active ? 'mark' : 'mark-idle';
   await Promise.all([
     chrome.action.setIcon({ tabId, path: Object.fromEntries([16, 24, 32, 48].map(size => [size, `icons/${icon}-${size}.png`])) }),
@@ -65,6 +70,21 @@ async function updateAction(tabId, value) {
     chrome.action.setBadgeText({ tabId, text: paused ? '!' : '' }),
   ]);
 }
+// A tab can finish loading before its site is registered. Install only in
+// documents that still belong to that site and missed the normal startup.
+async function attach(tabId, origin) {
+  const frames = await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    func: expected => location.origin === expected && !globalThis.__oxtaggerStarting,
+    args: [origin],
+  });
+  const documentIds = frames.filter(frame => frame.result).map(frame => frame.documentId);
+  if (!documentIds.length || !sites[origin]) return;
+  const target = { tabId, documentIds };
+  const { css, js } = siteScript(origin);
+  await chrome.scripting.insertCSS({ target, files: css });
+  await chrome.scripting.executeScript({ target, files: js });
+}
 async function refreshAction(tabId) {
   const tab = await chrome.tabs.get(tabId);
   const origin = tab.url && /^https?:/.test(tab.url) ? siteOrigin(tab.url) : null;
@@ -72,9 +92,11 @@ async function refreshAction(tabId) {
   // Recover live status after a worker restart without scanning the page again.
   const result = await send(tabId, { type: 'Status' });
   const current = await chrome.tabs.get(tabId);
-  if (current.url !== tab.url) return;
-  if (result?.health && !health.has(tabId)) {
-    await updateAction(tabId, { adapter: result.health.adapter || 'This site', ...result.health, origin });
+  if (current.url !== tab.url || !sites[origin] || health.has(tabId)) return;
+  if (result?.health) {
+    await updateAction(tabId, { ...result.health, origin });
+  } else if (!result && current.status === 'complete' && !current.discarded) {
+    await attach(tabId, origin);
   }
 }
 // Chrome announces a grant to the worker as well as to the popup that asked for
@@ -85,12 +107,10 @@ async function enableSite(origin) {
   sites[origin] = true;
   await chrome.storage.session.remove('pendingSite');
   await chrome.storage.local.set({ sites });
-  await register(origin);
+  await chrome.scripting.registerContentScripts([siteScript(origin)]);
   for (const tab of await chrome.tabs.query({})) {
-    if (tab.url && /^https?:/.test(tab.url) && siteOrigin(tab.url) === origin) {
-      const target = { tabId: tab.id, allFrames: true };
-      await chrome.scripting.insertCSS({ target, files: ['colors.css', 'page.css'] });
-      await chrome.scripting.executeScript({ target, files: ['content.js'] });
+    if (!tab.discarded && tab.url && /^https?:/.test(tab.url) && siteOrigin(tab.url) === origin) {
+      attach(tab.id, origin).catch(() => {});
     }
   }
 }
@@ -181,7 +201,9 @@ async function handle(message, sender) {
     // this answer carries are the ones that are really on.
     if (view) await finishPendingSite().catch(() => {});
     const tabId = view ? message.tabId : sender.tab.id;
-    if (view && tabId && !health.has(tabId)) await refreshAction(tabId);
+    // A busy tab must never hold up search or the site switch. Its status
+    // reaches the open popup through TabHealth when the tab answers.
+    if (view && tabId && !health.has(tabId)) refreshAction(tabId).catch(() => {});
     const state = store.state();
     return { state: view ? state : pageState(state), enabled: Boolean(page), look, ...(view ? { sites } : {}), health: health.get(tabId) || null };
   }
@@ -190,7 +212,7 @@ async function handle(message, sender) {
     if (!view && Object.hasOwn(message.draft || {}, 'description')) throw new Error('Open 0xtagger to edit descriptions.');
     return store.save(message.draft);
   }
-  if (message.type === 'Resume' || message.type === 'Sync') { store.sync().catch(() => {}); return {}; }
+  if (message.type === 'Resume') { store.sync().catch(() => {}); return {}; }
   if (message.type === 'Health' && page) {
     // The toolbar describes the outer page. Embedded views cannot replace its
     // adapter status (including unrelated contract and advertising frames).
@@ -203,6 +225,7 @@ async function handle(message, sender) {
     return {};
   }
   if (!view) throw new Error('Open 0xtagger to change settings.');
+  if (message.type === 'Sync') return store.sync();
   if (message.type === 'Use') {
     await store.use(message.book);
     return store.sync();
@@ -243,8 +266,9 @@ async function handle(message, sender) {
     look = normalizeLook(message.look);
     await chrome.storage.local.set({ look });
     const tabs = await chrome.tabs.query({});
-    await Promise.allSettled(tabs.filter(tab => tab.url && /^https?:/.test(tab.url) && sites[new URL(tab.url).origin])
-      .map(tab => send(tab.id, { type: 'Look', look }, {})));
+    for (const tab of tabs) {
+      if (tab.url && /^https?:/.test(tab.url) && sites[new URL(tab.url).origin]) send(tab.id, { type: 'Look', look }, {});
+    }
     return { look };
   }
   if (message.type === 'RenameBook') return store.rename(message.book, message.name);
@@ -254,11 +278,18 @@ async function handle(message, sender) {
   // the answer can be honoured whether or not this popup is still here for it.
   if (message.type === 'Enabling') {
     const origin = siteOrigin((await chrome.tabs.get(message.tabId)).url);
+    if (origin !== message.origin) throw new Error('The tab changed. Reopen 0xtagger.');
     await chrome.storage.session.set({ pendingSite: { origin, at: Date.now() } });
+    return {};
+  }
+  if (message.type === 'CancelEnabling') {
+    const { pendingSite } = await chrome.storage.session.get('pendingSite');
+    if (pendingSite?.origin === message.origin) await chrome.storage.session.remove('pendingSite');
     return {};
   }
   if (message.type === 'Site') {
     const origin = siteOrigin((await chrome.tabs.get(message.tabId)).url);
+    if (message.origin && origin !== message.origin) throw new Error('The tab changed. Reopen 0xtagger.');
     if (message.enabled) {
       if (!await chrome.permissions.contains({ origins: [hostPermission(origin)] })) throw new Error('Allow access to this website first.');
       await enableSite(origin);
@@ -266,8 +297,12 @@ async function handle(message, sender) {
     return { sites };
   }
   if (message.type === 'Retry') {
-    await send(message.tabId, { type: 'Retry' }, {});
-    return send(message.tabId, { type: 'Status' });
+    const tab = await chrome.tabs.get(message.tabId);
+    const origin = siteOrigin(tab.url);
+    if (!sites[origin] || origin !== message.origin) throw new Error('Reopen 0xtagger on the enabled website.');
+    const result = await send(tab.id, { type: 'Retry' });
+    if (!result) await attach(tab.id, origin);
+    return { health: result?.health && { ...result.health, origin } };
   }
   throw new Error('Unknown extension action.');
 }

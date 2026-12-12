@@ -54,6 +54,7 @@ export async function createPageController({
   const dirty = new Set();
   // Temporary comparisons belong to this page and chain, never the saved book.
   const hiddenTags = new Set();
+  const watchers = new Set();
 
   const overlay = await createOverlay(doc, win);
   // Keep the editor beside the row it belongs to, while there still is one.
@@ -358,12 +359,28 @@ export async function createPageController({
   function harvest() {
     return health.status === 'ready' && adapter.harvest ? adapter.harvest(win) : [];
   }
+  // Only the open popup asks for totals. Count each address/network once,
+  // even if it appears in multiple rows. Use the actual annotated display,
+  // including a site's separate name line, without querying the DOM again.
+  function reportCounts() {
+    if (!watchers.size || health.status !== 'ready' || dirty.has(doc)) return;
+    const wallets = new Set(), tagged = new Set(), hidden = new Set();
+    for (const target of targets.values()) {
+      if (!target.naming || !target.element.isConnected) continue;
+      const key = recordKey(target.address, target.network);
+      wallets.add(key);
+      if (shownOn(target).hasAttribute(TAG)) tagged.add(key);
+      else if (hiddenTags.has(key) && recordFor(target)) hidden.add(key);
+    }
+    const counts = { book: state.activeBook, total: wallets.size, tagged: tagged.size, hidden: hidden.size };
+    for (const watcher of watchers) watcher(counts);
+  }
   function setHealth(next, reason) {
     const changed = health.status !== next.status || health.network !== next.network;
-    health = next;
+    health = { adapter: adapter?.id || 'This site', imports: Boolean(adapter?.harvest), ...next };
     if (changed || reason || !reported) {
       reported = true;
-      report({ adapter: adapter?.id || 'This site', imports: Boolean(adapter?.harvest), ...next });
+      report(health);
     }
     if (reason) console.warn(`0xtagger ${adapter?.id}: ${reason}`);
   }
@@ -443,6 +460,7 @@ export async function createPageController({
       }
       editor?.updateVisibility();
       position();
+      reportCounts();
     } catch (error) { fail(error.message); }
     finally { cost = win.performance.now() - began; }
   }
@@ -557,6 +575,7 @@ export async function createPageController({
         if (!view.available || !view.enabled) return;
         if (view.hidden) hiddenTags.delete(key); else hiddenTags.add(key);
         for (const item of targets.values()) if (recordKey(item.address, item.network) === key) paint(item);
+        reportCounts();
         position();
       },
       onLayout: position,
@@ -601,7 +620,10 @@ export async function createPageController({
     book = indexBook(next.records);
     if (editor) editor.updateState(next);
     if (switched) { clear(); schedule(); }
-    else if (!paused && health.status === 'ready') for (const target of targets.values()) paint(target);
+    else if (!paused && health.status === 'ready') {
+      for (const target of targets.values()) paint(target);
+      reportCounts();
+    }
   }
   // One record, applied to the index this page already holds: no book to rebuild
   // and only the addresses it names to repaint. A view that has fallen behind
@@ -616,6 +638,7 @@ export async function createPageController({
     if (editor) editor.updateState(state);
     if (!paused && health.status === 'ready') {
       for (const target of targets.values()) if (target.address === address) paint(target);
+      reportCounts();
     }
     return true;
   }
@@ -623,7 +646,7 @@ export async function createPageController({
     stopped = true;
     clearTimeout(timer); clearTimeout(grace);
     clearInterval(routeCheck);
-    observer.disconnect(); abort.abort(); clear();
+    observer.disconnect(); abort.abort(); watchers.clear(); clear();
     if (editor) editor.close();
     overlay.destroy();
     lookStyle.remove();
@@ -633,6 +656,11 @@ export async function createPageController({
   run();
   return {
     updateState, patch, stop, harvest, setLook,
+    watchCounts(watcher) {
+      watchers.add(watcher);
+      reportCounts();
+      return () => watchers.delete(watcher);
+    },
     retry() { dirty.add(doc); run(true); },
     openEditor(info = {}) {
       if (contextTarget) {
@@ -669,6 +697,17 @@ export async function startPage() {
   const resync = () => rpc({ type: 'State' })
     .then(result => { if (result?.state) controller?.updateState(result.state); })
     .catch(() => {});
+  function connect(port) {
+    if (port.name !== 'popup-counts' || port.sender?.url !== chrome.runtime.getURL('popup.html')) return;
+    let last;
+    const unsubscribe = controller.watchCounts(counts => {
+      if (last && counts.book === last.book && counts.total === last.total &&
+          counts.tagged === last.tagged && counts.hidden === last.hidden) return;
+      last = counts;
+      try { port.postMessage(counts); } catch { /* Popup closed during a scan. */ }
+    });
+    port.onDisconnect.addListener(unsubscribe);
+  }
   function message(value, _sender, reply) {
     if (value.type === 'Updated') {
       if (value.state) { latest = value.state; controller?.updateState(value.state); }
@@ -682,6 +721,7 @@ export async function startPage() {
     if (value.type === 'OpenEditor') controller?.openEditor(value);
     if (value.type === 'Recheck') rpc({ type: 'State' }).then(result => { if (!result.enabled) message({ type: 'Disable' }); }).catch(() => {});
     if (value.type === 'Disable') {
+      chrome.runtime.onConnect.removeListener(connect);
       disabled = true; controller?.stop(); chrome.runtime.onMessage.removeListener(message); globalThis.__oxtaggerStarting = false;
     }
   }
@@ -693,7 +733,10 @@ export async function startPage() {
   });
   if (latest) controller.updateState(latest);
   if (look !== initial.look) controller.setLook(look);
-  if (missed) await resync();
   if (disabled) controller.stop();
-  else rpc({ type: 'Resume' }).catch(() => {});
+  else {
+    if (window.top === window) chrome.runtime.onConnect.addListener(connect);
+    if (missed) await resync();
+    rpc({ type: 'Resume' }).catch(() => {});
+  }
 }

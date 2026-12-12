@@ -212,8 +212,8 @@ test('the tag that opened the editor closes it, saving the draft; the close butt
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(await page.evaluate(() => window.saves)).toEqual([expect.objectContaining({ address, tags: ['Kept by the tag', 'Operations'] })]);
 
-  // Where there is a close button rather than the eye (the popup and the
-  // book), it leaves as a click away does; Cancel is the way to discard.
+  // The book keeps click-away saving. The toolbar popup has its own
+  // explicit Save and Cancel behavior, covered in extension.spec.js.
   await page.evaluate(async address => {
     const { createEditor, editorStyles } = await import('/extension/editor.js');
     const host = document.body.appendChild(document.createElement('div'));

@@ -42,10 +42,9 @@ const REFUSED_STILL = [
 // Every tag is a line of its own with the network it is for. The book keeps one
 // list per network, so a line's network says which list its tag is in, and
 // saving a line rewrites that list (and the one it left, when it moved).
-export function createEditor(container, { address, scope: opened = 'global', state, save, close, onLayout = () => {}, visibility, toggleVisibility, suggestion = null, modal = false, newScope = opened, descriptions = false }) {
+export function createEditor(container, { address, scope: opened = 'global', state, save, close, onLayout = () => {}, visibility, toggleVisibility, suggestion = null, modal = false, popup = false, newScope = opened, descriptions = false }) {
   const book = state.activeBook;
-  // Which book a save goes to only matters once there is more than one.
-  const bookName = state.books.length > 1 ? state.bookName : '';
+  const bookName = popup || state.books.length > 1 ? state.bookName : '';
   const displayAddress = checksumAddress(address);
   const own = findRecord(state.records, address, opened);
   // The network the editor was opened for comes first: it is what this page
@@ -106,6 +105,13 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   container.replaceChildren(panel);
   if (modal) panel.showModal();
   const get = selector => panel.querySelector(selector);
+  if (popup) {
+    panel.classList.add('popup');
+    get('code').classList.add('whole');
+    const submit = element('button', 'Save', { type: 'button', class: 'save', title: 'Save (Enter)' });
+    submit.onclick = event => { if (event.isTrusted) commit(all().filter(pending)); };
+    get('.foot').append(submit);
+  }
   // A description belongs to the network the editor was opened for. Like the
   // tags, it saves on leaving; Enter is a line break, so Cmd/Ctrl+Enter saves.
   if (descriptions) {
@@ -141,7 +147,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     const box = modal && panel.getBoundingClientRect();
     if (menuFor && !path.includes(menu) && !path.includes(menuFor.button)) closeMenu();
     const inside = path.includes(menu) || path.includes(panel) && (!modal || event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom);
-    if (event.button === 0 && !inside && !path.some(node => node.matches?.('[data-0xtagger-edit]'))) leave(event.isTrusted);
+    if (!popup && event.button === 0 && !inside && !path.some(node => node.matches?.('[data-0xtagger-edit]'))) leave(event.isTrusted);
   }
   // Clicking away keeps what was typed: anything waiting is saved, and the
   // editor closes once it is. A failed save leaves it open with the draft.
@@ -173,7 +179,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
       if (elsewhere) { closeMenu(); leave(true); }
     });
   }
-  frame.addEventListener('blur', blurred);
+  if (!popup) frame.addEventListener('blur', blurred);
   function finish() {
     if (!closed) {
       closed = true;
@@ -199,8 +205,12 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     button.title = `${view.hidden ? 'Show my tags' : 'Show website original'} for this address on this page. Resets on refresh.`;
   }
   if (visibility) get('.visibility').onclick = () => { if (!closed) { toggleVisibility(); updateVisibility(); } };
-  // Closing is leaving, as a click away is: the draft is kept. Cancel and
-  // Escape are the ways to leave without saving.
+  // The toolbar popup has explicit Save and Cancel actions. Closing it must
+  // never issue a write. The book keeps its existing click-away behavior.
+  else if (popup) {
+    get('.close').title = 'Close without saving';
+    get('.close').onclick = finish;
+  }
   else get('.close').onclick = event => leave(event.isTrusted);
   if (modal) panel.addEventListener('cancel', event => { event.preventDefault(); finish(); });
   if (get('.clear')) get('.clear').onclick = () => { lines.forEach(item => { item.removed = true; }); fresh = blank(); adding = false; renderLines(null); get('.remove')?.focus(); };
@@ -304,7 +314,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   const wraps = new ResizeObserver(() => onLayout());
   const rowOf = item => [...panel.querySelectorAll('.row')][all().indexOf(item)];
   // One line's state, said on the line: tinted while it has something to save,
-  // plain once it is saved. Enter saves; there is no button to find.
+  // plain once it is saved.
   function showLine(item, row = rowOf(item)) {
     if (!row) return;
     const waiting = pending(item);
@@ -340,8 +350,13 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     get('.add').disabled = busy;
     // Leaving without saving, said where it can be seen while there is
     // something to lose. Escape does the same.
-    get('.discard').hidden = !edited();
+    get('.discard').hidden = !popup && !edited();
     get('.discard').disabled = phase !== 'idle';
+    if (popup) {
+      get('.close').disabled = phase !== 'idle';
+      get('.save').disabled = busy || !edited() || activeState.activeBook !== book;
+      get('.save').textContent = phase === 'saving' ? 'Saving…' : phase === 'saved' ? 'Saved' : 'Save';
+    }
     if (get('.clear')) get('.clear').disabled = busy || !lines.some(item => !item.removed);
   }
   // A new order for the lines. Tags whose order changed within their network

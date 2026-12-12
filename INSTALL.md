@@ -30,11 +30,15 @@ Open `brave://extensions` or `chrome://extensions`, enable **Developer mode**, c
 
 0xtagger starts with one address book kept on this device. There is nothing to connect and nothing to configure.
 
-Open a supported website, then turn on the popup's **On this website** switch. The toolbar turns deep purple when tagging is active. Permissions are granted per website; other sites remain untouched. The popup also finds tags by name or address and adds a new address when you paste its full `0x` value. **Open address book** opens the full-page view for browsing, bulk work, importing, and exporting.
+Open 0xtagger on a website and turn on the switch beside its hostname. Approve Chrome or Brave's site access prompt if it appears. The switch remembers whether you want tags on that site. Turning it off restores the original page and leaves the browser permission in place.
 
-Click the purple tag glyph beside an address to edit its tags. The first tag is the default; + appends another and arrows reorder them. Enter saves; Escape or an outside click dismisses the draft. Turn off **Show tags** to temporarily reveal the website's original presentation for matching occurrences on that page. The popup's **On this website** switch restores every website default and persists across refreshes.
+The line below the hostname reports what 0xtagger found in the main page. It counts each address once per network, even when several rows show the same wallet. Embedded frames are excluded from the count. If the page has addresses but no matching tags, check the active book at the bottom of the popup. If tagging pauses, try **Retry** or follow the reload instructions.
 
-An inline editor shows its Save scope beside the button. New tags default to **All networks**, including names suggested by a website. Existing tags keep their saved scope. The popup and full-page book can choose a network for new tags. Removing a network override reveals global tags. The address switch suppresses the whole replacement until restored or reset by refresh, navigation, or switching books. **Remove tags** in the book editor prepares a deletion; Save commits it.
+Search by tag or paste a full `0x` address. Use **Results** or Escape to go back after choosing a match. In the popup editor, **Save** or Enter writes the changes. **Cancel**, × and Escape close the editor without saving. **Appearance** previews tag styling for all sites. **Open book** opens the full address book for browsing, bulk work, importing and exporting.
+
+On a website, click the purple tag glyph beside an address to edit its tags. The first tag is the default. Use + to append another and Alt with the arrow keys to reorder. In this inline editor, Enter or clicking away saves the draft. Escape discards it. The eye switch temporarily reveals the website's original presentation for that wallet until you turn it back on, refresh, navigate or switch books.
+
+The network beside each tag determines where it applies. New tags default to **All networks**, including names suggested by a website. Existing tags keep their saved scope. The popup and full-page book can choose a network for new tags. Removing a network override reveals global tags.
 
 ## Keep a book on a server
 

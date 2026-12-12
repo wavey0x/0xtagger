@@ -88,6 +88,16 @@ header .close { margin-left: auto; }
 .foot:not(:has(> :not([hidden]))) { display: none; }
 .discard { margin-left: auto; padding: 3px 6px; color: var(--0xtagger-muted); font-size: 11px; font-weight: 600; }
 .discard:hover { color: var(--0xtagger-ink); }
+.editor.popup { width: 100%; max-width: 100%; max-height: 590px; padding: 14px 16px; border: 0; border-radius: 0; box-shadow: none; background: var(--0xtagger-panel); }
+.popup header { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 8px; }
+.popup .source { grid-area: 1 / 2; border: 0; margin: 0; padding: 0; color: var(--0xtagger-ink); font-size: 13px; font-weight: 700; }
+.popup .close { grid-area: 1 / 3; }
+.popup code { grid-area: 2 / 1 / 3 / 3; font-size: 12px; }
+.popup .copy { grid-area: 2 / 3; }
+.popup .lines,.popup .foot { margin-top: 10px; }
+.popup .foot { gap: 8px; }
+.popup .discard,.popup .save { font-size: 12px; padding: 7px 10px; }
+.popup .save { color: var(--0xtagger-on-accent); background: var(--0xtagger-accent-fill); }
 .add { display: flex; align-items: center; justify-content: center; width: 24px; height: 22px; margin: 0 0 0 4px; padding: 4px; color: var(--0xtagger-accent); }
 .add:hover { color: var(--0xtagger-accent); background: var(--0xtagger-accent-soft); }
 .add svg { width: 14px; height: 14px; transition: transform 100ms ease-out; }

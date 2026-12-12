@@ -4,7 +4,6 @@ import { TAG_STYLES, TAG_WEIGHTS, normalizeLook } from './look.js';
 import { $, rpc, emptyState, currentSnapshot, syncText, bookPicker, connectForm, watchBook, tooltips } from './ui.js';
 import { quickNetworks, scopeName } from './networks.js';
 import { checksumAddress } from './checksum.js';
-import { createEditor, editorStyles } from './editor.js';
 import { COPY_ICON, PENCIL_ICON, confirmCopied } from './icons.js';
 
 let state = emptyState;
@@ -13,14 +12,22 @@ let tab;
 let siteURL;
 let busy = false;
 let siteBusy = false;
+let hasAccess = false;
 let health = null;
-let recordsByAddress = new Map();
+let counts;
+let countsPort;
+let checkingTimer;
+let timedOut = false;
+let siteError = '';
+let resultsQuery = '';
+let recordsByAddress;
 let editor = null;
 let chosenScope = 'global';
 let customChain = '';
 let look = normalizeLook();
+let reloadNeeded = false;
 const shadow = $('#editor-host').attachShadow({ mode: 'open' });
-const editorReady = editorStyles(shadow);
+let editorReady;
 const bookSearch = new BroadcastChannel('0xtagger-book-search');
 const theme = matchMedia('(prefers-color-scheme: dark)');
 const applyTheme = () => $('#editor-host').toggleAttribute('data-dark', theme.matches);
@@ -33,16 +40,17 @@ const node = (tag, className, value) => {
   return item;
 };
 const shortAddress = address => `${address.slice(0, 8)}…${address.slice(-6)}`;
-const showAddressStart = input => { input.setSelectionRange(0, 0); input.scrollLeft = 0; };
 
 async function edit(address, scope) {
+  const book = state.activeBook;
   try {
-    await editorReady;
-    if (state.readOnly) return;
+    const { createEditor, editorStyles } = await import('./editor.js');
+    await (editorReady ??= editorStyles(shadow));
+    if (state.readOnly || state.activeBook !== book || editor) return;
     $('#home').hidden = true;
     $('#editor-host').hidden = false;
     tell('');
-    editor = createEditor(shadow, { address, scope, state,
+    editor = createEditor(shadow, { address, scope, state, popup: true,
       save: draft => rpc({ type: 'Save', draft }),
       close: () => {
         editor = null;
@@ -81,7 +89,10 @@ function renderExact(address, output) {
     output.append(group);
     return;
   }
-  if (state.readOnly) return;
+  if (state.readOnly) {
+    output.append(node('p', 'lookup-hint', 'No saved names for this address. This book is read only.'));
+    return;
+  }
   // A pasted address has no reliable chain context, unlike a name read from a
   // website. The global choice is explicit before a new record is written.
   const controls = node('div', 'add-controls');
@@ -133,16 +144,10 @@ function resultRow(record, { name = record.tags[0], others = 0, address = '', no
   item.append(head);
   if (address || note || scope) {
     const under = node('small');
-    // The address is read character by character; the words beside it are not.
-    if (note) under.append(note);
-    if (address) {
-      if (under.childNodes.length) under.append(' · ');
-      under.append(node('span', 'hex', address));
-    }
-    for (const part of [scope].filter(Boolean)) {
-      if (under.childNodes.length) under.append(' · ');
-      under.append(part);
-    }
+    // A long primary name must never push the address or chain out of view.
+    if (address) under.append(node('span', 'hex', address));
+    if (scope) under.append(node('span', '', address ? '· ' + scope : scope));
+    if (note) under.append(node('span', 'lookup-alias', note));
     item.append(under);
   }
   if (action) {
@@ -156,11 +161,13 @@ function resultRow(record, { name = record.tags[0], others = 0, address = '', no
       .filter(Boolean).join(', '));
   item.onclick = open;
   item.onkeydown = event => {
-    if (event.key === 'Escape') { event.preventDefault(); $('#lookup').focus(); }
+    if (event.key === 'Escape') { event.preventDefault(); returnToSearch(); }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const items = [...$('#lookup-result').querySelectorAll('button.lookup-item')];
-      items[Math.max(0, Math.min(items.length - 1, items.indexOf(item) + (event.key === 'ArrowDown' ? 1 : -1)))].focus();
+      const next = items.indexOf(item) + (event.key === 'ArrowDown' ? 1 : -1);
+      if (next < 0) $('#lookup').focus();
+      else items[next]?.focus();
     }
   };
   row.append(item);
@@ -192,14 +199,29 @@ function renderFinder() {
   const value = input.value.trim();
   $('#lookup-clear').hidden = !input.value;
   const address = parseAddress(value);
+  input.rows = address ? 2 : 1;
+  $('.brand').hidden = Boolean(resultsQuery);
+  $('#results-back').hidden = !resultsQuery;
+  $('.site').hidden = !siteURL || Boolean(value);
   $('#lookup-copy').hidden = !address;
   output.replaceChildren();
+  // A paste can beat the first snapshot. Until it arrives we cannot say
+  // whether the address is new or whether this book permits edits.
+  if (!state.activeBook) {
+    if (value) output.append(node('p', 'lookup-hint', 'Checking address book…'));
+    return;
+  }
   if (!value) {
     $('#lookup-status').textContent = '';
     // The placeholder has already said what this takes. Only a book with
     // nothing in it needs a word, because it has nothing else to show.
-    if (!state.records.length) output.append(node('p', 'lookup-hint', 'No tags yet'));
+    if (!state.records.length) output.append(node('p', 'lookup-hint', state.readOnly
+      ? 'No tags yet in this read-only book.' : 'No tags yet. Paste an address to add one.'));
     return;
+  }
+  // Most opens only check the site. Build the search index on first use.
+  if (!recordsByAddress) {
+    recordsByAddress = Map.groupBy(state.records, record => record.address);
   }
   if (address) { renderExact(address, output); return; }
   const query = value.toLocaleLowerCase();
@@ -233,7 +255,11 @@ function renderFinder() {
       address: shortAddress(checksumAddress(record.address)),
       note: name === record.tags[0] ? '' : record.tags[0],
       scope: where,
-      open: () => { input.value = checksumAddress(record.address); renderFinder(); input.focus(); showAddressStart(input); },
+      open: () => {
+        resultsQuery = input.value;
+        input.value = checksumAddress(record.address);
+        renderFinder(); input.focus();
+      },
     }));
   }
   output.append(list);
@@ -267,36 +293,94 @@ const picker = bookPicker({
 });
 function render(next = state) {
   if (!currentSnapshot(next, state)) return;
-  if (next.records !== state.records) {
-    recordsByAddress = new Map();
-    for (const record of next.records) {
-      if (!recordsByAddress.has(record.address)) recordsByAddress.set(record.address, []);
-      recordsByAddress.get(record.address).push(record);
-    }
-  }
+  if (next.records !== state.records) recordsByAddress = null;
   state = next;
   picker(state);
   if (editor) editor.updateState(state);
-  $('#location').disabled = busy;
-  $('#sync').textContent = busy ? 'Connecting…' : syncText(state);
-  $('#sync').dataset.tip = state.error || '';
-  $('#sync').dataset.offline = String(Boolean(state.error));
+  $('#location').disabled = busy || !state.activeBook;
+  $('#location').dataset.tip = state.bookName;
+  renderSync();
+  renderHealth();
+  renderFinder();
+}
+function renderSync() {
+  const sync = $('#sync');
+  const where = busy ? 'Connecting…' : syncText(state) || (state.activeBook ? 'On this device' : '');
+  sync.textContent = state.readOnly ? 'Read only · ' + where : where;
+  sync.dataset.tip = state.error || '';
+  sync.dataset.offline = String(Boolean(state.error));
+}
+// A port lives only as long as the popup. The site's switch reflects the
+// grant and setting independently of whether this document has been scanned.
+function watchPage(ready) {
+  if (!ready) {
+    countsPort?.disconnect();
+    countsPort = counts = null;
+    return;
+  }
+  if (countsPort) return;
+  const port = chrome.tabs.connect(tab.id, { name: 'popup-counts', frameId: 0 });
+  countsPort = port;
+  port.onMessage.addListener(value => {
+    if (port !== countsPort) return;
+    counts = value;
+    renderHealth();
+  });
+  port.onDisconnect.addListener(() => {
+    // A closed or navigating tab may have no listener yet.
+    void chrome.runtime.lastError;
+    if (port !== countsPort) return;
+    counts = null;
+    timedOut = true;
+    renderHealth();
+  });
+}
+function pageSummary({ total, tagged, hidden }) {
+  if (!total) return 'No wallet addresses found';
+  const wallets = total === 1 ? 'wallet' : 'wallets';
+  if (!tagged && !hidden) return total + ' ' + wallets + ' found · No matching tags';
+  return tagged + ' of ' + total + ' ' + wallets + ' tagged' + (hidden ? ' · ' + hidden + ' hidden' : '');
+}
+function siteSummary(enabled, reload, paused, known) {
+  if (siteBusy) return enabled ? 'Turning off…' : 'Requesting site access…';
+  if (siteError) return siteError;
+  if (!enabled) return hasAccess ? 'Tags off on this site' : 'Turn on to request site access';
+  if (reload) return 'Tagging paused · Reload needed';
+  if (paused) return 'Tagging paused on this page';
+  if (known) return pageSummary(counts);
+  return timedOut ? 'Couldn’t check this page' : 'Checking this page…';
+}
+function renderHealth() {
   const enabled = Boolean(siteURL && sites[siteURL.origin]);
-  // With no website in front of it the row has nothing to say, so it says
-  // nothing rather than standing there explaining its own absence.
-  $('.site').hidden = !siteURL;
+  const current = enabled && health?.origin === siteURL.origin ? health : null;
+  const reload = reloadNeeded || current?.status === 'reload';
+  const paused = current?.status === 'stale';
+  $('#adapter-warning').hidden = !reload;
+  $('#appearance').hidden = reloadNeeded;
   $('#site-toggle').setAttribute('aria-checked', String(enabled));
-  // The switch still answers without a book, because a control that silently
-  // ignores a click reads as broken rather than unavailable.
   $('#site-toggle').disabled = siteBusy;
-  $('#site-toggle').dataset.tip = enabled ? 'Show the website originals again' : 'Show my tags on this website';
+  $('#site-toggle').dataset.tip = enabled ? 'Show the website originals again' : 'Allow 0xtagger to show tags on this site';
+  watchPage(current?.status === 'ready' && !reload);
+  const known = counts && counts.book === state.activeBook;
+  const checking = enabled && !paused && !reload && !known && !siteBusy;
+  if (!checking) {
+    clearTimeout(checkingTimer);
+    checkingTimer = null;
+    timedOut = false;
+  } else if (!checkingTimer) {
+    checkingTimer = setTimeout(() => { timedOut = true; renderHealth(); }, 3500);
+  }
+  const status = $('#site-status');
+  status.classList.toggle('tagged', Boolean(known && counts.tagged));
+  status.classList.toggle('warning', Boolean(paused || timedOut || reload || siteError));
+  status.textContent = siteSummary(enabled, reload, paused, known);
+  $('#retry').hidden = !enabled || reload || !(paused || timedOut || siteError);
   // Only a website that keeps names of its own has any to bring in, and only
   // once it has been turned on. Everywhere else the row is not there at all.
-  const offers = !state.readOnly && enabled && health?.imports && health.status === 'ready';
+  const offers = !reload && !state.readOnly && current?.imports && current.status === 'ready';
   $('#import-site').hidden = !offers;
   $('#import-site').disabled = busy || siteBusy;
-  if (offers) $('#import-site').textContent = `Import names from ${health.adapter}`;
-  renderFinder();
+  if (offers) $('#import-site').textContent = `Import names from ${current.adapter}`;
 }
 async function openBook(query = '') {
   const page = chrome.runtime.getURL('book.html');
@@ -319,23 +403,55 @@ async function enable(enabled) {
   // the click that asked for it is still the reason, and the first await ends
   // that. The note goes with the question rather than after the answer, because
   // this popup may not be here when the answer arrives.
-  if (enabled && siteURL) rpc({ type: 'Enabling', tabId: tab.id }).catch(() => {});
-  const asked = enabled && siteURL ? chrome.permissions.request({ origins: [hostPermission(siteURL.origin)] }) : null;
-  siteBusy = true; render();
+  if (!siteURL || siteBusy) return;
+  const origin = siteURL.origin;
+  const pending = enabled && rpc({ type: 'Enabling', tabId: tab.id, origin }).catch(() => {});
+  siteBusy = true;
+  siteError = '';
   try {
-    if (!siteURL) throw new Error('Open a website to enable tagging.');
-    if (enabled && !await asked) throw new Error('Website access was not granted.');
-    sites = (await rpc({ type: 'Site', tabId: tab.id, enabled })).sites;
-    $('#adapter-warning').hidden = true; tell('');
-  } catch (error) { tell(error); }
-  finally { siteBusy = false; render(); }
+    const asked = enabled && chrome.permissions.request({ origins: [hostPermission(origin)] });
+    renderHealth();
+    if (enabled) {
+      hasAccess = await asked;
+      if (!hasAccess) throw new Error('Access declined. Turn on to try again.');
+    }
+    await pending;
+    sites = (await rpc({ type: 'Site', tabId: tab.id, origin, enabled })).sites;
+    if (!enabled) health = null;
+  } catch (error) {
+    siteError = error.message;
+    if (enabled) {
+      await pending;
+      await rpc({ type: 'CancelEnabling', origin }).catch(() => {});
+    }
+  } finally { siteBusy = false; renderHealth(); }
 }
 $('#site-toggle').onclick = () => enable(!sites[siteURL?.origin]);
+async function checkAccess() {
+  if (!siteURL) return;
+  const granted = await chrome.permissions.contains({ origins: [hostPermission(siteURL.origin)] });
+  if (siteBusy) return;
+  hasAccess = granted;
+  if (!granted) {
+    delete sites[siteURL.origin];
+    health = null;
+  }
+  renderHealth();
+}
+chrome.permissions.onRemoved.addListener(() => checkAccess().catch(tell));
+function returnToSearch(clear = false) {
+  const input = $('#lookup');
+  input.value = clear ? '' : resultsQuery;
+  resultsQuery = '';
+  chosenScope = 'global'; customChain = '';
+  renderFinder(); input.focus();
+}
+$('#results-back').onclick = () => returnToSearch();
 $('#lookup').oninput = event => {
+  const input = event.target;
+  if (input.value.includes('\n')) input.value = input.value.replaceAll('\n', ' ').trim();
+  resultsQuery = '';
   chosenScope = 'global'; customChain = ''; renderFinder();
-  // A pasted full address is a lookup, not a word being composed. Leave its
-  // recognizable 0x prefix in view instead of the tail of a scrolled field.
-  if (event.inputType === 'insertFromPaste' && parseAddress($('#lookup').value.trim())) showAddressStart($('#lookup'));
 };
 $('#lookup-copy').innerHTML = COPY_ICON;
 $('#lookup-copy').onclick = async () => {
@@ -354,25 +470,33 @@ $('#lookup').onkeydown = event => {
     const first = $('#lookup-result button.lookup-item');
     if (first) { event.preventDefault(); first.focus(); }
   }
-  if (event.key === 'Enter') {
-    const action = $('#lookup-result button.lookup-item, #lookup-result .add-controls button');
-    if (action) { event.preventDefault(); action.click(); }
-  }
-  if (event.key === 'Escape' && $('#lookup').value) {
-    event.preventDefault(); $('#lookup').value = ''; renderFinder();
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault();
+    $('#lookup-result button.lookup-item, #lookup-result .add-controls button')?.click();
   }
 };
-$('#lookup-clear').onclick = () => {
-  $('#lookup').value = ''; chosenScope = 'global'; customChain = '';
-  renderFinder(); $('#lookup').focus();
-};
-$('#disable').onclick = () => enable(false);
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector(':popover-open')) return;
+  if (!$('#look').hidden) { event.preventDefault(); closeAppearance(); }
+  else if (!$('#home').hidden && $('#lookup').value) { event.preventDefault(); returnToSearch(); }
+});
+$('#lookup-clear').onclick = () => returnToSearch(true);
+$('#reload').onclick = () => chrome.runtime.reload();
 $('#retry').onclick = async () => {
+  const button = $('#retry');
+  button.disabled = true;
+  siteError = '';
+  health = null;
+  watchPage(false);
+  clearTimeout(checkingTimer);
+  checkingTimer = null;
+  timedOut = false;
+  renderHealth();
   try {
-    const result = await rpc({ type: 'Retry', tabId: tab.id });
-    if (result?.health) $('#adapter-warning').hidden = result.health.status !== 'stale';
-    tell('');
-  } catch (error) { tell(error); }
+    const result = await rpc({ type: 'Retry', tabId: tab.id, origin: siteURL.origin });
+    if (result.health) health = result.health;
+  } catch { siteError = 'Refresh this tab to try again.'; }
+  finally { button.disabled = false; renderHealth(); }
 };
 $('#open-book').onclick = async () => {
   const button = $('#open-book');
@@ -395,61 +519,83 @@ $('#import-site').onclick = async () => {
   } catch (error) { tell(error); }
   finally { button.disabled = false; }
 };
-// Three choices, each behind its own menu: style, color and thickness. Every
-// sample is drawn the way a tag would be, in the color chosen, so the menus
-// preview their own answer. A choice shows at once and is then told to the
-// worker, which passes it to every open page.
+// Appearance is global. Build the palette only when it is opened.
 const colorName = color => TAG_COLORS[color] || TAG_SWATCHES[color] || color;
-function sample(style, weight, set) {
-  const item = node('span', `look-sample look-sample-${style} look-weight-${weight}`, 'Ab');
-  item.style.setProperty('--sample', set.tag);
-  item.style.setProperty('--sample-mark', set.mark);
-  item.style.setProperty('--sample-paint', set.paint);
-  item.toggleAttribute('data-paint', set.paint !== 'none');
-  return item;
+function openAppearance() {
+  if (!$('#look-style').options.length) {
+    for (const [id, options] of [['style', TAG_STYLES], ['weight', TAG_WEIGHTS]]) {
+      const select = $('#look-' + id);
+      for (const [value, label] of Object.entries(options)) select.add(new Option(label, value));
+      select.onchange = () => choose({ [id]: select.value });
+    }
+    for (const color of [...Object.keys(TAG_COLORS), ...Object.keys(TAG_SWATCHES)]) {
+      const button = node('button', 'quiet look-swatch');
+      button.type = 'button';
+      button.value = color;
+      button.setAttribute('aria-label', colorName(color));
+      button.dataset.tip = colorName(color);
+      button.onclick = () => choose({ color });
+      $('#look-swatches').append(button);
+    }
+  }
+  $('#home').hidden = true;
+  $('#look').hidden = false;
+  renderLook();
+  $('#look-back').focus();
 }
-function option(label, checked, preview, pick) {
-  const button = node('button', 'quiet');
-  button.type = 'button';
-  button.setAttribute('role', 'menuitemradio');
-  button.setAttribute('aria-checked', String(checked));
-  button.append(preview, node('span', '', label));
-  button.onclick = pick;
-  return button;
+function closeAppearance() {
+  $('#look').hidden = true;
+  $('#home').hidden = false;
+  $('#lookup').focus();
 }
+$('#appearance').onclick = openAppearance;
+$('#look-back').onclick = closeAppearance;
+
 function renderLook() {
-  const set = tagPalette(look.color)[theme.matches ? 'dark' : 'light'];
-  $('#look-style span').replaceChildren(sample(look.style, look.weight, set), node('b', '', TAG_STYLES[look.style]));
-  $('#look-weight span').replaceChildren(node('b', `look-weight-${look.weight}`, TAG_WEIGHTS[look.weight]));
-  const dot = node('i', 'look-dot');
-  dot.style.setProperty('--sample', look.color === 'rainbow' ? set.paint : `linear-gradient(${set.tag}, ${set.tag})`);
-  $('#look-color span').replaceChildren(dot, node('b', '', colorName(look.color)));
-  $('#look-style-menu').replaceChildren(...Object.entries(TAG_STYLES).map(([style, label]) =>
-    option(label, look.style === style, sample(style, look.weight, set), () => { $('#look-style-menu').hidePopover(); choose({ style }); })));
-  $('#look-weight-menu').replaceChildren(...Object.entries(TAG_WEIGHTS).map(([weight, label]) =>
-    option(label, look.weight === weight, sample(look.style, weight, set), () => { $('#look-weight-menu').hidePopover(); choose({ weight }); })));
-  $('#look-swatches').replaceChildren(...[...Object.keys(TAG_COLORS), ...Object.keys(TAG_SWATCHES)].map(color => {
-    const shade = tagPalette(color)[theme.matches ? 'dark' : 'light'];
-    const button = node('button', 'quiet look-swatch');
-    button.type = 'button';
-    button.setAttribute('aria-pressed', String(look.color === color));
-    button.setAttribute('aria-label', colorName(color));
-    button.dataset.tip = colorName(color);
-    button.style.setProperty('--sample', color === 'rainbow' ? shade.paint : `linear-gradient(${shade.tag}, ${shade.tag})`);
-    button.onclick = () => { $('#look-color-menu').hidePopover(); choose({ color }); };
-    return button;
-  }));
+  if ($('#look').hidden) return;
+  const mode = theme.matches ? 'dark' : 'light';
+  const set = tagPalette(look.color)[mode];
+  const sample = $('#look-preview');
+  sample.textContent = 'Yearn Treasury';
+  sample.className = 'look-sample look-sample-' + look.style + ' look-weight-' + look.weight;
+  sample.style.setProperty('--sample', set.tag);
+  sample.style.setProperty('--sample-mark', set.mark);
+  sample.style.setProperty('--sample-paint', set.paint);
+  sample.toggleAttribute('data-paint', set.paint !== 'none');
+  $('#look-style').value = look.style;
+  $('#look-weight').value = look.weight;
+  $('#color-name').textContent = colorName(look.color);
+  for (const button of $('#look-swatches').children) {
+    const shade = tagPalette(button.value)[mode];
+    button.setAttribute('aria-pressed', String(look.color === button.value));
+    button.style.setProperty('--sample', button.value === 'rainbow' ? shade.paint : shade.tag);
+  }
   if (isTagColor(look.color)) {
     $('#look-hue').value = String(hueOf(look.color));
-    if (document.activeElement !== $('#look-hex')) $('#look-hex').value = look.color;
-  } else if (document.activeElement !== $('#look-hex')) $('#look-hex').value = '';
+    $('#look-hex').value = look.color;
+  } else $('#look-hex').value = '';
+}
+// An unpacked popup can be newer than its running worker. Only offer changes
+// when the worker returns a complete choice, on both opening and saving.
+function receiveLook(value) {
+  look = normalizeLook(value);
+  reloadNeeded = Object.keys(look).some(key => look[key] !== value?.[key]);
+  $('#appearance').disabled = reloadNeeded;
+  if (reloadNeeded && !$('#look').hidden) closeAppearance();
+  else renderLook();
+  renderHealth();
 }
 async function choose(change) {
   const previous = look;
   look = normalizeLook({ ...look, ...change });
   renderLook();
-  try { look = (await rpc({ type: 'Look', look })).look; renderLook(); }
-  catch (error) { look = previous; renderLook(); tell(error); }
+  const submitted = look;
+  try {
+    const result = await rpc({ type: 'Look', look });
+    if (submitted === look) receiveLook(result?.look);
+  } catch (error) {
+    if (submitted === look) { look = previous; renderLook(); tell(error); }
+  }
 }
 // The free choice: a turn of the hue wheel, or any hex. Dragging previews in
 // the popup at once; the pages hear it when the drag settles.
@@ -459,36 +605,33 @@ $('#look-hex').onchange = event => {
   const value = event.target.value.trim().toLowerCase().replace(/^#?/, '#');
   if (isTagColor(value)) choose({ color: value }); else renderLook();
 };
-for (const id of ['style', 'color', 'weight']) {
-  const menu = $(`#look-${id}-menu`);
-  // A browser popup is only as tall as its document, and a menu in the top
-  // layer adds nothing to it, so an open menu asks the page for its room.
-  menu.addEventListener('toggle', event => {
-    $(`#look-${id}`).setAttribute('aria-expanded', String(event.newState === 'open'));
-    document.body.style.minHeight = event.newState === 'open'
-      ? `${Math.ceil(menu.getBoundingClientRect().bottom + scrollY + 20)}px` : '';
-  });
-}
 theme.addEventListener('change', renderLook);
-renderLook();
 
 tooltips();
 watchBook(() => state, render);
+chrome.runtime.onMessage.addListener(message => {
+  if (message?.type !== 'TabHealth' || message.tabId !== tab?.id) return;
+  health = message.health;
+  renderHealth();
+});
 render();
+$('#lookup').focus();
 try {
   [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab?.url && /^https?:/.test(tab.url)) siteURL = new URL(tab.url);
   $('#site-name').textContent = siteURL?.hostname || '';
   const result = await rpc({ type: 'State', tabId: tab?.id });
   sites = result.sites; health = result.health; render(result.state);
-  look = normalizeLook(result.look); renderLook();
-  $('#lookup').focus();
+  receiveLook(result.look);
+  checkAccess().catch(tell);
   // The popup is only ever open for a moment, so ask while it is, rather than
   // waiting for a button press to make the time above it true. The ask is
   // conditional and rate limited, so opening the popup repeatedly costs little.
-  rpc({ type: 'Sync' }).then(result => render({ ...state, syncedAt: result?.syncedAt ?? state.syncedAt })).catch(() => {});
-  if (result.health?.status === 'stale' && sites[siteURL?.origin]) {
-    $('#adapter-warning p').textContent = `${result.health.adapter} tagging paused. Your book is safe.`;
-    $('#adapter-warning').hidden = false;
-  }
+  const book = state.activeBook;
+  rpc({ type: 'Sync' }).then(result => {
+    if (state.activeBook === book && result?.syncedAt > state.syncedAt) {
+      state = { ...state, syncedAt: result.syncedAt };
+      renderSync();
+    }
+  }).catch(() => {});
 } catch (error) { tell(error); }

@@ -1,81 +1,83 @@
-/* A card on canvas, the same as the book page: the browser's frame cannot be
-   rounded or seen through, so the mat around the card is ours to colour. The
-   wash sits under the glass rather than in it, and reads through. */
-body { width: 320px; padding: 10px; background: radial-gradient(ellipse at top left, var(--0xtagger-accent-wash), transparent 70%), var(--0xtagger-canvas); }
-/* Which book, and how fresh: context under the work, not a banner over it. */
-.book-line { display: grid; gap: 3px; margin-top: 11px; }
-.book-line #location { min-width: 0; width: 100%; }
-#sync { margin-left: 10px; font-size: 10px; line-height: 1.2; }
+body { width: 320px; background: var(--0xtagger-panel); }
+#home,#look { background: transparent; border: none; box-shadow: none; padding: 12px 16px 9px; backdrop-filter: none; }
+#server { margin: 10px; }
+#editor-host { display: block; }
+#message:not(:empty) { padding: 0 16px 12px; margin: 0; }
+.view-heading { min-height: 32px; }
+#appearance,#open-book,.back { display: flex; align-items: center; gap: 5px; min-height: 32px; padding: 5px 6px; font-size: 12px; font-weight: 620; }
+#appearance,#open-book { margin-right: -6px; }
+#appearance { color: var(--0xtagger-muted); }
+#appearance:hover { color: var(--0xtagger-ink); }
+.back { margin-left: -6px; font-weight: 700; font-size: 14px; }
+.back::before { content: '←'; font-size: 17px; }
+.muted { font-size: 11.5px; }
+.site { padding: 15px 0 13px; }
+.site-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+#site-name { display: block; overflow-wrap: anywhere; font-size: 13.5px; }
+#site-status { margin-top: 1px; }
+#site-status.tagged::before { content: ''; display: inline-block; width: 6px; height: 6px; margin: 0 5px 1px 0; border-radius: 100%; background: var(--0xtagger-accent); }
+#site-status.warning,#sync[data-offline="true"],#adapter-warning { color: var(--0xtagger-warning); }
+#adapter-warning { margin: 10px 0; font-size: 12px; }
+#adapter-warning p { margin: 0; }
+#adapter-warning button,.site .quiet { font-size: 12px; padding: 6px; margin: 2px 0 0 -6px; }
+.book-line { display: flex; align-items: center; gap: 7px; padding: 7px 0 0; border-top: 1px solid var(--0xtagger-line); anchor-name: --footer; }
+.current-book { position: relative; min-width: 0; flex: 1; display: grid; grid-template-columns: 17px minmax(0, 1fr); column-gap: 8px; padding: 5px 7px; margin-left: -7px; border-radius: 7px; }
+.current-book:hover,.current-book:has([aria-expanded="true"]) { background: var(--0xtagger-soft); }
+.current-book > svg { grid-row: 1 / span 2; width: 17px; align-self: center; color: var(--0xtagger-muted); }
+#location { padding: 0; background: transparent; font-size: 13.5px; line-height: 1.45; font-weight: 700; gap: 4px; justify-content: start; }
+#location::after { content: ''; position: absolute; inset: 0; }
+#sync[data-offline="true"] { position: relative; }
+#location-menu { position-anchor: --footer; left: anchor(left); right: auto; max-height: 260px; }
+#sync { grid-column: 2; }
 #sync:empty { display: none; }
-#sync[data-offline="true"] { color: var(--0xtagger-warning); }
-.site { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--0xtagger-line); }
-/* The hostname beside its switch says what the row is for; a heading over it
-   only repeats the sentence the two already make. */
-#site-name { min-width: 0; font-size: 12px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* A way out of the popup, not a call to action: it sits quiet until pointed at. */
-.open-book { position: relative; display: flex; align-items: center; gap: 8px; width: calc(100% + 16px); margin: 10px -8px 0; padding: 13px 8px 9px; font-size: 11px; font-weight: 600; color: var(--0xtagger-muted); text-align: left; }
-.open-book::before { content: ''; position: absolute; top: 0; left: 8px; right: 8px; border-top: 1px solid var(--0xtagger-line); }
-.open-book svg { flex-shrink: 0; width: 14px; height: 14px; }
-.open-book .go { margin-left: auto; }
-.open-book:hover,.open-book:focus-visible { color: var(--0xtagger-accent); background: var(--0xtagger-accent-hover); }
-#adapter-warning { font-size: 11px; color: var(--0xtagger-warning); }
-#adapter-warning p { margin: 8px 0 2px; }
-#adapter-warning button { font-size: 10px; padding: 4px 8px 4px 0; }
-
-/* Offered only where a website keeps names of its own, and only once it is on. */
-.import-site { display: block; width: 100%; margin-top: 8px; text-align: left; font-size: 12px; }
-
-.finder { padding-bottom: 11px; border-bottom: 1px solid var(--0xtagger-line); }
-.lookup-field { display: flex; align-items: center; min-height: 36px; border: 1px solid var(--0xtagger-line); border-radius: 8px; background: var(--0xtagger-soft); }
-.lookup-field:focus-within { border-color: var(--0xtagger-accent); }
-#lookup { min-width: 0; flex: 1; border: 0; background: transparent; padding: 8px 10px; color: var(--0xtagger-ink); font: 12px system-ui, sans-serif; outline: 0; }
-#lookup-copy { flex: none; display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 6px; color: var(--0xtagger-muted); }
-#lookup-copy svg { width: 15px; height: 15px; }
-#lookup-clear { flex: none; padding: 3px 9px; font-size: 16px; color: var(--0xtagger-muted); }
-#lookup-result { margin-top: 7px; }
-.lookup-hint { margin: 0; color: var(--0xtagger-muted); font-size: 11px; line-height: 1.35; }
-.lookup-list { display: grid; gap: 1px; }
-/* One compact group for an exact address. Scope belongs to each name; the
-   address already occupies the field, with its copy action beside it. */
+#open-book { flex: none; }
+.finder { padding-bottom: 12px; }
+#home:has(.site:not([hidden])) .finder { padding-bottom: 0; }
+.lookup-field { display: flex; align-items: center; min-height: 39px; border: 1px solid var(--0xtagger-line); border-radius: 9px; background: var(--0xtagger-soft); padding: 0 4px 0 10px; color: var(--0xtagger-muted); }
+.lookup-field > svg { width: 15px; flex: none; }
+.lookup-field:focus-within { border-color: var(--0xtagger-accent); box-shadow: 0 0 0 .5px var(--0xtagger-accent); }
+#lookup { min-width: 0; flex: 1; border: 0; background: transparent; padding: 8px; color: var(--0xtagger-ink); font: 13px/1.45 system-ui, sans-serif; outline: 0; resize: none; overflow: hidden; white-space: pre; }
+#lookup[rows="2"] { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, monospace; }
+.lookup-field:has(#lookup[rows="2"]) > svg { display: none; }
+#lookup::placeholder { color: var(--0xtagger-muted); }
+.lookup-field button { color: var(--0xtagger-muted); }
+#lookup-clear { font-size: 17px; }
+#lookup-result:not(:empty) { margin-top: 7px; }
+.lookup-hint { margin: 0; color: var(--0xtagger-muted); font-size: 12px; line-height: 1.4; }
+.lookup-list { display: grid; grid-template-columns: minmax(0,1fr); margin: 0 -6px; }
 .lookup-detail { border: 1px solid var(--0xtagger-line); border-radius: 8px; overflow: hidden; }
 .lookup-detail .lookup-row + .lookup-row { border-top: 1px solid var(--0xtagger-line); }
 .lookup-row { display: flex; align-items: center; border-radius: 7px; }
 .lookup-row:hover,.lookup-row:focus-within { background: var(--0xtagger-soft); }
-.lookup-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; flex: 1; min-width: 0; padding: 7px 8px; border-radius: 7px; text-align: left; background: transparent; color: var(--0xtagger-ink); font-weight: 400; }
+.lookup-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; flex: 1; min-width: 0; padding: 7px 6px; border-radius: 7px; text-align: left; background: transparent; color: var(--0xtagger-ink); font-weight: 400; }
+.lookup-item:focus-visible { outline-offset: -2px; }
 .lookup-name { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
-.lookup-name strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; }
-.more-count { flex: none; color: var(--0xtagger-muted); font-size: 10px; font-weight: 500; }
-.lookup-item small { display: block; grid-column: 1; min-width: 0; color: var(--0xtagger-muted); font-size: 10px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lookup-name strong,.lookup-alias { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lookup-name strong { font-size: 13px; font-weight: 680; }
+.more-count { flex: none; color: var(--0xtagger-muted); font-size: 11px; font-weight: 500; }
+.lookup-item small { display: flex; flex-wrap: wrap; column-gap: 5px; grid-column: 1; min-width: 0; color: var(--0xtagger-muted); font-size: 11.5px; line-height: 1.45; font-weight: 440; }
 .lookup-item small .hex { font-family: ui-monospace, monospace; }
+.lookup-alias { flex-basis: 100%; }
 .lookup-action { grid-column: 2; grid-row: 1 / span 2; align-self: center; padding-left: 8px; color: var(--0xtagger-muted); }
-.lookup-action svg { width: 14px; height: 14px; }
+.lookup-action svg { width: 15px; height: 15px; }
 .lookup-item:hover .lookup-action,.lookup-item:focus-visible .lookup-action { color: var(--0xtagger-accent); }
-/* Looking a name up is usually a prelude to pasting the address somewhere.
-   The room is always reserved, so no row moves when one appears. */
-.lookup-copy { flex: none; padding: 4px 6px; color: var(--0xtagger-muted); }
-.lookup-copy svg { width: 14px; height: 14px; }
-/* A way to the rest, not a sentence about there being more. */
-.lookup-more { display: block; width: 100%; margin-top: 2px; padding: 5px 8px; border-radius: 7px; text-align: left; color: var(--0xtagger-muted); font-size: 10px; font-weight: 600; }
+.lookup-copy { flex: none; padding: 9px; color: var(--0xtagger-muted); }
+.lookup-more { display: block; width: 100%; margin-top: 2px; padding: 6px; text-align: left; color: var(--0xtagger-muted); font-size: 12px; }
 .lookup-more:hover,.lookup-more:focus-visible { color: var(--0xtagger-accent); background: var(--0xtagger-accent-hover); }
 .add-controls { display: flex; gap: 6px; margin-top: 8px; }
-.add-controls select,.add-controls input { min-width: 0; flex: 1; border: 1px solid var(--0xtagger-line); border-radius: 6px; background: var(--0xtagger-soft); color: var(--0xtagger-ink); padding: 6px; font: 11px system-ui, sans-serif; }
-.add-controls button { flex: none; padding: 6px 9px; font-size: 11px; }
+select { min-width: 0; border: 1px solid var(--0xtagger-line); border-radius: 6px; background: var(--0xtagger-soft); color: var(--0xtagger-ink); padding: 6px; font: 12px system-ui, sans-serif; }
+.add-controls select { flex: 1; }
+.add-controls button { flex: none; padding: 6px 9px; font-size: 12px; }
 .add-chain { margin-top: 6px; }
-.lookup-error { margin: 5px 0 0; color: var(--0xtagger-warning); font-size: 10px; }
+.lookup-error { margin: 5px 0 0; color: var(--0xtagger-warning); font-size: 11px; }
+.lookup-error:empty { display: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-/* How tags look: three selectors in one quiet row, each opening a menu the
-   width of the row beneath it. */
-.look { anchor-name: --look; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 9px 0; border-bottom: 1px solid var(--0xtagger-line); }
-.look-pick { display: grid; gap: 2px; min-width: 0; padding: 5px 7px; text-align: left; color: var(--0xtagger-ink); background: var(--0xtagger-soft); font-weight: 400; }
-.look-pick:hover, .look-pick[aria-expanded="true"] { background: var(--0xtagger-accent-hover); }
-.look-pick small { font-size: 9px; font-weight: 600; color: var(--0xtagger-muted); }
-.look-pick > span { display: flex; align-items: center; gap: 5px; min-width: 0; }
-.look-pick b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 650; }
-.look-menu { position: absolute; position-anchor: --look; inset: auto; top: calc(anchor(bottom) + 4px); left: anchor(left); width: anchor-size(width); margin: 0; padding: 4px; border: 1px solid var(--0xtagger-line); border-radius: 10px; color: var(--0xtagger-ink); background: var(--0xtagger-panel); box-shadow: var(--0xtagger-shadow); }
-.look-menu > button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 8px; text-align: left; font-size: 12px; font-weight: 550; color: var(--0xtagger-ink); }
-.look-menu > button[aria-checked="true"] { background: var(--0xtagger-accent-soft); }
-/* A sample is a tag in miniature, painted the way the page will paint it. */
+#look { padding-bottom: 16px; }
+#look label,.preview,.color-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 10px; font-size: 12px; font-weight: 600; }
+#look select { min-width: 130px; font-weight: 600; }
+.preview { padding: 12px; border-radius: 8px; background: var(--0xtagger-soft); margin-bottom: 14px; }
+.color-heading { margin-bottom: 4px; }
 .look-sample { display: inline-block; flex: none; min-width: 22px; font: 700 13px/1.35 system-ui, sans-serif; color: var(--sample); }
 .look-sample.look-weight-s { font-weight: 450; font-size: 12px; }
 .look-sample.look-weight-m { font-weight: 600; }
@@ -83,10 +85,6 @@ body { width: 320px; padding: 10px; background: radial-gradient(ellipse at top l
 .look-sample-underline { text-decoration: underline 1.5px; text-underline-offset: .2em; }
 .look-sample-terminal { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .look-sample-marker, .look-sample-marker[data-paint] { color: var(--0xtagger-ink); -webkit-text-fill-color: currentColor; background: var(--sample-mark) left bottom / 100% 48% no-repeat; }
-b.look-weight-s { font-weight: 450; }
-b.look-weight-m { font-weight: 600; }
-b.look-weight-l { font-weight: 750; }
-.look-dot { flex: none; width: 11px; height: 11px; border-radius: 50%; background: var(--sample); }
 .look-swatches { display: grid; grid-template-columns: repeat(9, 1fr); gap: 3px; padding: 4px; }
 .look-swatch { aspect-ratio: 1; padding: 0; border-radius: 50%; background: var(--sample); box-shadow: inset 0 0 0 1px var(--0xtagger-line); }
 .look-swatch:hover { background: var(--sample); transform: scale(1.12); }
