@@ -1,9 +1,9 @@
-import { $, emptyState, currentSnapshot, syncText, bookPicker, connectForm, dismissDialog, tooltips } from './ui.js';
-import { parseAddress, recordKey, normalizeScope, readBookFile, reviewImport, sourceName, searchEntries, filterEntries } from './shared.js';
-import { scopeName } from './networks.js';
-import { checksumAddress } from './checksum.js';
+import { $, emptyState, currentSnapshot, syncText, bookPicker, connectForm, dismissDialog, tooltips, networkPicker, resultHints, resultKeys, shortAddress } from './ui.js';
+import { parseAddress, recordKey, readBookFile, reviewImport, sourceName, searchEntries, filterEntries, matchName } from './shared.js';
+import { compareScopes, scopeName } from './networks.js';
+import { addressIdentity, checksumAddress } from './checksum.js';
 import { createEditor, editorStyles } from './editor.js';
-import { COPY_ICON, PENCIL_ICON, TRASH_ICON, confirmCopied } from './icons.js';
+import { BOOK_ICON, CHEVRON_ICON, CLOSE_ICON, COPY_ICON, EXPORT_ICON, FILTER_ICON, IMPORT_ICON, LOCK_ICON, NOTE_ICON, PENCIL_ICON, PLUS_ICON, SEARCH_ICON, TRASH_ICON, confirmCopied, networkMark, walletMark } from './icons.js';
 
 export async function startBook({ rpc, watchBook, watchPending = () => {}, watchSearch = () => {}, manageBooks = false }) {
 let state = emptyState;
@@ -11,12 +11,27 @@ let busy = false;
 let editor;
 let entries = [];
 let visibleRows = [];
+let total = '';
 let removal = null;
 let addingTo = null;
 const tell = (message, success = false) => {
   $('#message').classList.toggle('success', success);
   $('#message').textContent = message?.message || String(message || '');
 };
+const searchField = $('#search');
+const networkFilter = $('#by-network');
+const sourceFilter = $('#by-source');
+const manualNetwork = networkPicker($('#network'), 'Network');
+const quickNetwork = networkPicker($('#quick-network'), 'Where new tags apply', () => {
+  $('#quick-add .message').textContent = '';
+});
+const reviewNetwork = networkPicker($('#review-network'), 'Import network', () => { tell(''); renderReview(); });
+$('#location').insertAdjacentHTML('beforeend', CHEVRON_ICON);
+$('.search-field').insertAdjacentHTML('afterbegin', SEARCH_ICON);
+for (const [id, svg] of Object.entries({
+  import: IMPORT_ICON, export: EXPORT_ICON, lock: LOCK_ICON, filter: FILTER_ICON, 'remove-book': TRASH_ICON,
+  'add-address': PLUS_ICON, 'reset-query': CLOSE_ICON, 'close-add': CLOSE_ICON, 'close-remove': CLOSE_ICON,
+})) $('#'+id).insertAdjacentHTML('afterbegin', svg);
 const shadow = $('#editor-host').attachShadow({ mode: 'open' });
 // Paint the saved book once, rather than an unfinished shell and an empty book.
 const ready = Promise.all([editorStyles(shadow), rpc({ type: 'State' })]);
@@ -26,27 +41,13 @@ theme.addEventListener('change', applyTheme); applyTheme();
 const setup = manageBooks && connectForm({ container: $('#server'), state: () => state, created: render,
   busy: value => { busy = value; render(); }, error: tell,
 });
-const picker = manageBooks ? bookPicker({
-  connect: () => setup.open(),
-  // One field is not worth a dialog: the book is made and its row opens on its
-  // own name. A refusal — twenty books already — lands where every other one
-  // does, on the page behind the menu.
-  create: async () => {
-    try { const { book } = await rpc({ type: 'AddBook', name: '', storage: { kind: 'device' } }); tell(''); return book; }
-    catch (error) { tell(error); throw error; }
-  },
-  choose: async book => {
-    try { await rpc({ type: 'Use', book }); tell(''); } catch (error) { tell(error); }
-  },
-  // A refused name is reported in the row being typed in, so the picker keeps it.
-  rename: async (book, name) => { await rpc({ type: 'RenameBook', book, name }); tell(''); },
-}) : () => {};
+const picker = manageBooks ? bookPicker({ connect: () => setup.open(), remove: askRemove, tell }) : () => {};
 $('#location').closest('.connection-line').hidden = !manageBooks;
 function render(next = state) {
   if (!currentSnapshot(next, state)) return;
   const switched = next.activeBook !== state.activeBook;
   const updated = switched || next.records !== state.records || next.readOnly !== state.readOnly;
-  if (switched) { $('#search').value = ''; limit = SHOWN; tell(''); }
+  if (switched) { searchField.value = ''; clearFilters(); quickNetwork.reset(); limit = SHOWN; tell(''); }
   if (updated) indexBook(next, switched || next.readOnly !== state.readOnly);
   state = next;
   picker(state);
@@ -68,8 +69,9 @@ function render(next = state) {
   $('#location').disabled = busy;
   // Only a book kept somewhere else can be out of date with what it holds.
   $('#refresh').hidden = state.bookKind !== 'server';
-  $('#remove-book').disabled = busy || state.books.length < 2;
-  $('#remove-book').dataset.tip = state.books.length < 2 ? '0xtagger keeps at least one address book.' : 'Remove this address book';
+  $('#lock').disabled = busy;
+  $('#filter').hidden = !state.records.length;
+  if (!state.records.length) showFilters(false);
   $('#refresh').disabled = busy || $('#refresh').hasAttribute('aria-busy');
   $('#export').disabled = !state.records.length;
   $('#sync').textContent = syncText(state);
@@ -90,7 +92,10 @@ function render(next = state) {
 const keyOf = record => recordKey(record.address, record.scope);
 function indexBook(next, reset) {
   const count = new Set(next.records.map(record => record.address)).size;
-  $('#count').textContent = `${count.toLocaleString()} address${count === 1 ? '' : 'es'}`;
+  total = `${count.toLocaleString()} address${count === 1 ? '' : 'es'}`;
+  filterOptions(networkFilter, 'Any network', next.records.map(record => record.scope), scopeName, reset, compareScopes);
+  filterOptions(sourceFilter, 'Any source', next.records.map(record => record.source || '-'),
+    key => key === '-' ? 'No source' : sourceName(key), reset);
   // Reading a new revision should leave unrelated rows, their checksums
   // and any copy feedback alone. Cache only rows the user has visited.
   const previous = new Map();
@@ -103,15 +108,51 @@ function indexBook(next, reset) {
   entries.sort((one, two) => one.record.tags[0].localeCompare(two.record.tags[0]) ||
     one.record.address.localeCompare(two.record.address) || one.record.scope.localeCompare(two.record.scope));
 }
-async function edit(address, scope = 'global', trigger) {
+function filterOptions(select, label, choices, describe, reset, compare) {
+  const value = select.value;
+  const options = [...new Set(choices)].map(key => new Option(describe(key), key));
+  options.sort((a, b) => compare ? compare(a.value, b.value) : a.label.localeCompare(b.label));
+  select.replaceChildren(new Option(label, ''), ...options);
+  if (!reset && options.some(item => item.value === value)) select.value = value;
+}
+function showFilters(show) {
+  $('#filters').hidden = !show;
+  $('#filter').setAttribute('aria-expanded', String(show));
+}
+function clearFilters() {
+  networkFilter.value = sourceFilter.value = '';
+  showFilters(false);
+}
+$('#filter').onclick = () => {
+  showFilters($('#filters').hidden);
+  if (!$('#filters').hidden) networkFilter.focus();
+};
+networkFilter.onchange = sourceFilter.onchange = newSearch;
+$('#reset-filters').onclick = () => {
+  clearFilters(); newSearch(); searchField.focus();
+};
+function networkLabel(scope) {
+  const tag = document.createElement('span');
+  tag.className = 'network-label';
+  tag.innerHTML = `<i class="chain-icon">${networkMark(scope)}</i>`;
+  tag.append(scopeName(scope));
+  return tag;
+}
+async function edit(address, scope = 'global', trigger, focusTag) {
   if (state.readOnly) return;
   if (editor && !(await editor.leave())) return;
   if (editor) return;
   const book = state.activeBook;
   const index = visibleRows.indexOf(trigger?.closest('tr'));
   shadow.host.classList.add('editing');
-  editor = createEditor(shadow, { address, scope, state, modal: true, descriptions: true,
-    save: draft => rpc({ type: 'Save', draft }),
+  editor = createEditor(shadow, { address, scope, state, focusTag, modal: true, descriptions: true,
+    save: async draft => {
+      const result = await rpc({ type: 'Save', draft });
+      if (trigger === searchField && state.activeBook === book && parseAddress(searchField.value.trim()) === address) {
+        clearFilters(); search();
+      }
+      return result;
+    },
     close: () => {
       editor = null;
       shadow.replaceChildren();
@@ -121,6 +162,7 @@ async function edit(address, scope = 'global', trigger) {
       let back;
       if (book === state.activeBook && !state.readOnly) {
         if (!trigger) back = $('#add-address');
+        else if (trigger === searchField) back = searchField;
         else {
           const row = visibleRows.find(item => item.dataset.key === recordKey(address, scope));
           back = (row || visibleRows[Math.min(index, visibleRows.length - 1)])?.querySelector('.record');
@@ -130,45 +172,80 @@ async function edit(address, scope = 'global', trigger) {
     },
   });
 }
-function tagNames(record) {
+// A few names fit under the primary one. Longer lists expand in place,
+// keeping the wallet, network and copy control together on small screens.
+function tagNames(record, cell) {
   const label = document.createElement('strong');
   label.dir = 'auto';
-  label.textContent = record.tags[0];
-  if (record.tags.length > 1) {
-    const aliases = document.createElement('span');
-    aliases.textContent = record.tags.slice(1).join(' · ');
-    label.append(aliases);
+  const [primary, ...aliases] = record.tags;
+  label.textContent = primary;
+  if (!aliases.length) return label;
+  const secondary = document.createElement('span');
+  label.append(secondary);
+  const text = aliases.join(' · ');
+  if (aliases.length <= 2 && text.length <= 64) secondary.textContent = text;
+  else {
+    const details = document.createElement('details');
+    details.className = 'aliases';
+    const summary = document.createElement('summary');
+    summary.textContent = `${aliases.length} alias${aliases.length === 1 ? '' : 'es'}`;
+    details.append(summary, aliases.join('\n'));
+    cell.append(details);
+    secondary.className = 'matched-alias';
   }
   return label;
 }
+function matchedName(record) {
+  const query = searchField.value.trim().toLocaleLowerCase();
+  if (query && !parseAddress(query)) return matchName(record, query)?.name;
+}
 function bookRow(record) {
-  const displayAddress = checksumAddress(record.address);
+  const { display: displayAddress, seed } = addressIdentity(record.address);
   const row = document.createElement('tr');
   row.dataset.key = keyOf(record);
-  row.innerHTML = '<td class="tag-cell"><button class="record"></button></td><td class="address-cell"><div class="address-value"><code class="address-full"></code><code class="address-short" aria-hidden="true"></code></div></td><td class="network-cell"></td><td class="source-cell"></td>';
+  row.innerHTML = '<td class="tag-cell"><button class="record"></button></td><td class="address-cell"><div class="address-value"><code class="address-full"></code><button class="address-toggle" aria-expanded="false"><code class="address-short"></code></button></div></td><td class="network-cell"></td><td class="source-cell"></td>';
   const open = row.querySelector('.record');
-  const label = tagNames(record);
+  const label = tagNames(record, row.querySelector('.tag-cell'));
+  const avatar = document.createElement('span');
+  avatar.className = 'avatar';
+  avatar.innerHTML = walletMark(seed);
   if (state.readOnly) {
     label.dataset.tip = displayAddress;
-    open.replaceWith(label);
+    const identity = document.createElement('div');
+    identity.className = 'identity';
+    identity.append(avatar, label);
+    open.replaceWith(identity);
     if (record.description) {
       const details = document.createElement('details');
       const summary = document.createElement('summary');
       summary.textContent = 'Description';
       details.append(summary, record.description);
-      label.after(details);
+      identity.after(details);
     }
   } else {
-    open.innerHTML = PENCIL_ICON;
-    open.prepend(label);
+    open.innerHTML = record.description ? NOTE_ICON : PENCIL_ICON;
+    open.classList.toggle('has-note', Boolean(record.description));
+    open.prepend(avatar, label);
     open.dataset.tip = displayAddress;
-    open.setAttribute('aria-label', `Edit tags for ${record.tags.join(', ')} on ${scopeName(record.scope)}, ${displayAddress}`);
-    open.onclick = () => edit(record.address, record.scope, open);
+    open.setAttribute('aria-label', `Edit tags for ${record.tags[0]} on ${scopeName(record.scope)}, ${displayAddress}`);
+    const aliases = label.querySelector('span')?.textContent;
+    if (aliases) open.setAttribute('aria-description', aliases);
+    open.onclick = () => edit(record.address, record.scope, open, matchedName(record));
   }
-  row.querySelector('.address-full').textContent = displayAddress;
-  row.querySelector('.address-short').textContent = `${displayAddress.slice(0, 8)}…${displayAddress.slice(-4)}`;
-  row.querySelector('.address-cell').setAttribute('aria-label', displayAddress);
-  row.querySelector('.network-cell').textContent = scopeName(record.scope);
+  const middle = document.createElement('span');
+  middle.textContent = displayAddress.slice(8, -6);
+  row.querySelector('.address-full').append(displayAddress.slice(0, 8), middle, displayAddress.slice(-6));
+  row.querySelector('.address-short').textContent = shortAddress(displayAddress);
+  const toggle = row.querySelector('.address-toggle');
+  toggle.insertAdjacentHTML('beforeend', CHEVRON_ICON);
+  const expand = show => {
+    row.classList.toggle('show-full-address', show);
+    toggle.setAttribute('aria-expanded', String(show));
+    toggle.setAttribute('aria-label', show ? 'Collapse address' : `Show full address ${displayAddress}`);
+  };
+  expand(false);
+  toggle.onclick = () => expand(!row.classList.contains('show-full-address'));
+  row.querySelector('.network-cell').append(networkLabel(record.scope));
   const source = row.querySelector('.source-cell');
   source.textContent = sourceName(record.source) || '—';
   if (!record.source) source.classList.add('unknown');
@@ -181,51 +258,113 @@ function bookRow(record) {
     } catch {
       // Reveal the full value before selecting it: the compact address is only
       // display text, never a value anyone should copy by accident.
-      row.classList.add('show-full-address');
+      if (!row.isConnected || editor || $('dialog[open]')) return;
+      expand(true);
       const range = document.createRange(); range.selectNodeContents(row.querySelector('.address-full'));
       getSelection().removeAllRanges(); getSelection().addRange(range);
       tell('Address selected. Copy it with your keyboard.');
     }
   };
   row.querySelector('.address-value').append(copy);
+  (state.readOnly ? copy : open).dataset.primary = '';
   return row;
 }
 // A screenful at a time. Building a row for every address in a large book
 // costs seconds and shows nobody anything: searching is how you find one.
 const SHOWN = 250;
+const BATCH = 50;
 let limit = SHOWN;
-function search() {
-  const query = $('#search').value.trim();
-  const matches = query ? filterEntries(entries, query) : entries;
-  const rows = matches.slice(0, limit).map(entry => entry.row ||= bookRow(entry.record));
-  if (rows.length !== visibleRows.length || rows.some((row, index) => row !== visibleRows[index])) {
+let drawing;
+function rowFor(entry) {
+  const row = entry.row ||= bookRow(entry.record);
+  const preview = row.querySelector('.matched-alias');
+  if (preview) {
+    const name = matchedName(entry.record);
+    const text = name && name !== entry.record.tags[0] ? name : '';
+    if (preview.textContent !== text) {
+      preview.textContent = text;
+      const open = preview.closest('.record');
+      if (text) open?.setAttribute('aria-description', `Matching alias: ${text}`);
+      else open?.removeAttribute('aria-description');
+    }
+  }
+  return row;
+}
+function showResults(matches, typing) {
+  cancelAnimationFrame(drawing);
+  const results = $('#results');
+  const page = matches.slice(0, limit);
+  const keep = visibleRows.every((row, i) => row === page[i]?.row);
+  // Put the first screen under the keyboard immediately. Further batches
+  // belong to this query only and stop as soon as the query or book changes.
+  const first = typing && !document.hidden ? Math.max(BATCH, keep ? visibleRows.length : 0) : page.length;
+  const rows = page.slice(0, first).map(rowFor);
+  if (keep) {
+    if (rows.length > visibleRows.length) results.append(...rows.slice(visibleRows.length));
+  } else {
     const current = document.activeElement;
     const key = current.closest('#results tr')?.dataset.key;
-    const results = $('#results');
-    if (rows.length > visibleRows.length && visibleRows.every((row, i) => row === rows[i])) {
-      results.append(...rows.slice(visibleRows.length));
-    } else {
-      results.replaceChildren(...rows);
-      if (key) {
-        const row = rows.find(item => item.dataset.key === key);
-        const button = row?.querySelector(current.matches('.copy') ? '.copy' : '.record');
-        (button || $('#search')).focus({ preventScroll: true });
-      }
+    results.replaceChildren(...rows);
+    if (key) {
+      const row = rows.find(item => item.dataset.key === key);
+      const action = current.matches('.copy') ? '.copy' : current.matches('.address-toggle') ? '.address-toggle' : '[data-primary]';
+      (row?.querySelector(action) || searchField).focus({ preventScroll: true });
     }
-    visibleRows = rows;
   }
+  visibleRows = rows;
+  const more = matches.length > limit;
+  $('#shown span').textContent = `Showing ${page.length.toLocaleString()} of ${matches.length.toLocaleString()}`;
+  $('#shown').hidden = !more || visibleRows.length < page.length;
+  function append() {
+    const next = page.slice(visibleRows.length, visibleRows.length + BATCH).map(rowFor);
+    results.append(...next);
+    visibleRows.push(...next);
+    if (visibleRows.length < page.length) drawing = requestAnimationFrame(append);
+    else $('#shown').hidden = !more;
+  }
+  if (visibleRows.length < page.length) drawing = requestAnimationFrame(append);
+}
+function search(typing = false) {
+  const query = searchField.value.trim();
+  const unfiltered = query ? filterEntries(entries, query) : entries;
+  const network = networkFilter.value, source = sourceFilter.value;
+  const filtered = [network, source].filter(Boolean).length;
+  const matches = filtered ? unfiltered.filter(({ record }) =>
+    (!network || record.scope === network) && (!source || (record.source || '-') === source)) : unfiltered;
+  showResults(matches, typing);
+  const active = Boolean(query || filtered);
+  $('#filter span').textContent = filtered ? `Filter · ${filtered}` : 'Filter';
+  $('#filter').setAttribute('aria-label', filtered ? `Filter addresses, ${filtered} active` : 'Filter addresses');
+  $('#filter').classList.toggle('active', Boolean(filtered));
+  $('#reset-filters').disabled = !filtered;
+  const status = active ? `${matches.length.toLocaleString()} result${matches.length === 1 ? '' : 's'}` : '';
+  $('#count').textContent = status || total;
   $('.records-table').hidden = !matches.length;
   $('#empty').hidden = Boolean(matches.length);
-  if (!matches.length) $('#empty p').textContent = state.records.length ? 'No matches found.' : 'No addresses tagged yet.';
-  // A search that found nothing is not the moment to explain importing.
-  $('#empty-hint').hidden = state.readOnly || Boolean(state.records.length);
-  $('#clear-search').hidden = !state.records.length;
+  // A filter can hide a saved address. Only offer creation if the entire
+  // book has no record of the pasted address on any network.
+  const newAddress = !state.readOnly && state.activeBook && !unfiltered.length && parseAddress(query);
+  $('.search-field .key-hints')?.remove();
+  if (query && matches.length) $('#reset-query').before(resultHints(state.readOnly ? 'Copy' : 'Edit', !state.readOnly));
+  if (newAddress) $('#reset-query').before(resultHints('Add', false));
+  $('#quick-add').hidden = !newAddress;
+  if (newAddress) {
+    const { display, seed } = addressIdentity(newAddress);
+    $('#empty i').innerHTML = walletMark(seed);
+    $('#empty p').textContent = 'New address';
+    $('#quick-add code').textContent = display;
+  } else if (!matches.length) {
+    $('#empty i').innerHTML = active ? SEARCH_ICON : BOOK_ICON;
+    $('#empty p').textContent = active ? 'No matches' : 'No addresses yet';
+  }
+  $('#empty-hint').hidden = state.readOnly || active;
+  $('#clear-search').hidden = !active || Boolean(newAddress);
   // A book that opens with nothing in it, beside the one left behind holding
   // something, offers to carry those names over — here, where the emptiness
   // is, rather than in a dialog that has to be answered. It waits, it never
   // interrupts, and it goes when either half stops being true, so there is no
   // dismissal to remember and nothing to nag with.
-  const carry = !state.readOnly && !state.records.length && state.cameFrom?.count ? state.cameFrom : null;
+  const carry = !active && !state.readOnly && !state.records.length && state.cameFrom?.count ? state.cameFrom : null;
   $('#copy-in').hidden = Boolean(state.records.length) || !carry;
   if (carry) {
     const many = carry.count;
@@ -233,8 +372,6 @@ function search() {
       : `Copy ${many.toLocaleString()} address${many === 1 ? '' : 'es'} from ${carry.name}`;
     $('#copy-in').disabled = busy;
   }
-  $('#shown').hidden = matches.length <= limit;
-  $('#shown span').textContent = `Showing ${rows.length.toLocaleString()} of ${matches.length.toLocaleString()}`;
 }
 $('#more').onclick = () => {
   const first = visibleRows.length;
@@ -242,11 +379,44 @@ $('#more').onclick = () => {
   search();
   visibleRows[first]?.querySelector('.record, .copy').focus({ preventScroll: true });
 };
-$('#clear-search').onclick = () => {
-  $('#search').value = '';
+function resetQuery() {
+  searchField.value = '';
   newSearch();
-  $('#search').focus();
+  searchField.focus();
+}
+$('#reset-query').onclick = resetQuery;
+$('#clear-search').onclick = () => { clearFilters(); resetQuery(); };
+$('#quick-add form').onsubmit = event => {
+  event.preventDefault();
+  const address = parseAddress(searchField.value.trim());
+  if (!address || $('#quick-add').hidden || !state.activeBook || state.readOnly) return;
+  try {
+    const scope = quickNetwork.read();
+    edit(address, scope, searchField);
+  } catch (error) {
+    $('#quick-add .message').textContent = error.message;
+    $('#quick-network input').focus();
+  }
 };
+resultKeys(searchField, $('#results'), {
+  row: 'tr', primary: '[data-primary]',
+  copy: row => row?.querySelector('.copy'),
+  fallback: () => $('#quick-add:not([hidden]) button'),
+});
+document.addEventListener('keydown', event => {
+  if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
+      editor || pending || $('dialog[open], :popover-open')) return;
+  if (event.key === '/' && !event.target.matches('input, textarea, select')) {
+    event.preventDefault(); searchField.focus(); searchField.select();
+  } else if (event.key === 'Escape' && event.target.closest('#filters, #filter')) {
+    event.preventDefault();
+    showFilters(false); searchField.focus();
+  } else if (event.key === 'Escape' && event.target === searchField) {
+    event.preventDefault();
+    if (searchField.value) resetQuery();
+    else if (!$('#filters').hidden || networkFilter.value || sourceFilter.value) { clearFilters(); newSearch(); }
+  }
+});
 // The same write a file gets: one transaction, bound to the book it is offered
 // for, refusing anything that arrived in the meantime.
 $('#copy-in').onclick = async () => {
@@ -267,12 +437,14 @@ function newSearch() {
   const top = panel.getBoundingClientRect().top;
   if (top < 0) window.scrollBy(0, top);
   limit = SHOWN;
-  search();
+  quickNetwork.reset();
+  $('#quick-add .message').textContent = '';
+  search(true);
 }
 $('#search').oninput = newSearch;
 watchSearch(query => {
+  clearFilters();
   $('#search').value = query;
-  history.replaceState(null, '', query ? `${location.pathname}?q=${encodeURIComponent(query)}` : location.pathname);
   newSearch();
   if (!editor) $('#search').focus({ preventScroll: true });
 });
@@ -289,13 +461,12 @@ function closeRemove() {
 dismissDialog(removeDialog, closeRemove);
 $('#close-remove').onclick = closeRemove;
 $('#keep-book').onclick = closeRemove;
-$('#remove-book').innerHTML = TRASH_ICON;
 // Only a book kept here is destroyed by this, so only that one is typed out
 // first. Forgetting a book a server holds is undone by pasting its link again.
 const typed = () => $('#remove-name').value.trim() === removal?.name;
 $('#remove-name').oninput = () => { $('#confirm-remove').disabled = !typed(); };
 $('#remove-name').onkeydown = event => { if (event.key === 'Enter' && !event.isComposing && typed()) $('#confirm-remove').click(); };
-$('#remove-book').onclick = () => {
+function askRemove() {
   const current = state.books.find(item => item.id === state.activeBook);
   if (!current) return;
   const here = state.bookKind === 'device';
@@ -314,7 +485,7 @@ $('#remove-book').onclick = () => {
   $('#remove-error').textContent = '';
   removeDialog.showModal();
   (here ? $('#remove-name') : $('#keep-book')).focus();
-};
+}
 $('#confirm-remove').onclick = async () => {
   const target = removal;
   if (!target || target.id !== state.activeBook || (target.here && !typed())) return;
@@ -331,7 +502,7 @@ $('#confirm-remove').onclick = async () => {
 const addDialog = $('#add-dialog');
 const closeAdd = () => {
   addingTo = null;
-  addDialog.close(); $('#manual-form').reset();
+  addDialog.close(); $('#manual-form').reset(); manualNetwork.reset();
   $('#manual-form [type="submit"]').disabled = false;
   $('#manual-form [aria-invalid]')?.removeAttribute('aria-invalid');
   $('#address-error').textContent = '';
@@ -341,12 +512,15 @@ dismissDialog(addDialog, closeAdd);
 $('#close-add').onclick = closeAdd; $('#cancel-add').onclick = closeAdd;
 $('#add-address').onclick = () => {
   addingTo = { id: state.activeBook, name: state.bookName };
+  const pasted = parseAddress(searchField.value.trim());
+  if (pasted) $('#manual-address').value = checksumAddress(pasted);
   addDialog.showModal();
   $('#manual-address').focus();
 };
-$('#manual-address').onchange = () => {
-  const address = parseAddress($('#manual-address').value.trim());
-  if (address) $('#manual-address').value = checksumAddress(address);
+$('#manual-address').oninput = event => {
+  const input = event.target;
+  const address = parseAddress(input.value.trim());
+  if (address && !event.isComposing && input.selectionEnd === input.value.length) input.value = checksumAddress(address);
 };
 $('#manual-form').onsubmit = event => {
   event.preventDefault();
@@ -356,9 +530,8 @@ $('#manual-form').onsubmit = event => {
   try {
     const address = parseAddress(field.value.trim());
     if (!address) throw new Error('Paste a full hexadecimal Ethereum address.');
-    field = $('#network');
-    const id = field.value.trim();
-    const scope = id ? normalizeScope(`eip155:${id}`) : 'global';
+    field = $('#network input');
+    const scope = manualNetwork.read();
     closeAdd(); edit(address, scope); tell('');
   } catch (error) {
     $('#address-error').textContent = error.message;
@@ -367,7 +540,6 @@ $('#manual-form').onsubmit = event => {
   }
 };
 $('#manual-form').oninput = event => {
-  if (!event.target.hasAttribute('aria-invalid')) return;
   event.target.removeAttribute('aria-invalid');
   if (!$('#manual-form [type="submit"]').disabled) $('#address-error').textContent = '';
 };
@@ -467,7 +639,7 @@ function review(records, { unnamed = 0, what = '' } = {}) {
   pending = { records, unnamed, what, scoped, book: state.activeBook, page: 0, left: new Set(), badScope: '' };
   showReview(true);
   $('#review-scope').hidden = scoped || !records.length;
-  $('#review-network').value = '';
+  reviewNetwork.reset();
   tell('');
   renderReview();
   if (pending) {
@@ -528,32 +700,29 @@ function renderReviewPage() {
   $('#review-rows').replaceChildren(...choices.slice(first, end).map(entry => {
     const row = document.createElement('tr');
     row.dataset.row = entry.row;
-    const name = document.createElement('td'); name.append(tagNames(entry));
-    const at = document.createElement('td'); at.className = 'address';
-    at.textContent = checksumAddress(entry.address);
-    const where = document.createElement('td'); where.textContent = scopeName(entry.scope);
-    const drop = document.createElement('td');
-    const button = document.createElement('button');
-    button.type = 'button'; button.className = 'quiet drop';
-    const reflect = () => {
-      const out = pending.left.has(entry.row);
-      row.toggleAttribute('data-left-out', out);
-      button.textContent = out ? 'Put back' : 'Leave out';
-      button.setAttribute('aria-label', `${button.textContent} ${entry.tags[0]}`);
-    };
-    reflect();
-    button.onclick = () => {
-      if (!pending.left.delete(entry.row)) pending.left.add(entry.row);
-      reflect();
+    const name = document.createElement('td');
+    const label = document.createElement('label');
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = !pending.left.has(entry.row);
+    const display = checksumAddress(entry.address);
+    box.setAttribute('aria-label', `Import ${entry.tags[0]} on ${scopeName(entry.scope)}, ${display}`);
+    box.onchange = () => {
+      if (box.checked) pending.left.delete(entry.row);
+      else pending.left.add(entry.row);
       updateSelection();
     };
-    drop.append(button);
-    row.append(name, at, where, drop);
+    label.append(box, tagNames(entry, name));
+    name.prepend(label);
+    const at = document.createElement('td'); at.className = 'address';
+    at.textContent = display;
+    const where = document.createElement('td'); where.append(networkLabel(entry.scope));
+    row.append(name, at, where);
     return row;
   }));
   if (focused) {
     const row = Array.from($('#review-rows').rows).find(row => row.dataset.row === focused);
-    (row?.querySelector('button') || $('#cancel-import')).focus({ preventScroll: true });
+    (row?.querySelector('input') || $('#cancel-import')).focus({ preventScroll: true });
   }
 }
 // A new page begins at the first name. The controls stay at the top to
@@ -563,7 +732,7 @@ function turnPage(delta) {
   pending.page += delta;
   renderReviewPage();
   $('#review .table-scroll').scrollTop = 0;
-  if (trigger.disabled) $('#review-rows .drop').focus({ preventScroll: true });
+  if (trigger.disabled) $('#review-rows input').focus({ preventScroll: true });
 }
 $('#previous-page').onclick = () => turnPage(-1);
 $('#next-page').onclick = () => turnPage(1);
@@ -575,16 +744,29 @@ function updateSelection() {
     ? `Import ${rows.length.toLocaleString()} name${rows.length === 1 ? '' : 's'}` : 'Nothing to import';
   $('#confirm-import').disabled = state.readOnly || busy || !rows.length || Boolean(pending.badScope);
   pending.ready = rows;
+  $('#select-all').hidden = !pending.choices.length;
+  $('#select-all span').textContent = pending.choices.length > PAGE_SIZE
+    ? `Select all ${pending.choices.length.toLocaleString()}` : 'Select all';
+  const all = $('#select-all input');
+  all.checked = rows.length > 0 && rows.length === pending.choices.length;
+  all.indeterminate = rows.length > 0 && !all.checked;
 }
+$('#select-all input').onchange = event => {
+  for (const entry of pending.choices) {
+    if (event.target.checked) pending.left.delete(entry.row);
+    else pending.left.add(entry.row);
+  }
+  for (const box of document.querySelectorAll('#review-rows input')) box.checked = event.target.checked;
+  updateSelection();
+};
 // What the file said, with the one network choice the screen offers applied to
 // a file that named none. Recomputed before anything is written.
 function scoped() {
-  const id = $('#review-network').value.trim();
-  if (pending.scoped || !id) return pending.records;
-  const scope = normalizeScope(`eip155:${id}`);
+  if (pending.scoped) return pending.records;
+  const scope = reviewNetwork.read();
+  if (scope === 'global') return pending.records;
   return pending.records.map(item => ({ ...item, scope }));
 }
-$('#review-network').oninput = () => { tell(''); renderReview(); };
 // A website was asked what names it keeps, and this is where they are read.
 // The popup may be bringing them to a tab that is already open, so this page
 // hears about them rather than only looking once while it was starting.
@@ -636,7 +818,11 @@ try {
 finally {
   // Opened from the popup's "19 more": the book lands on those nineteen.
   const asked = new URLSearchParams(location.search).get('q');
-  if (asked) { $('#search').value = asked; search(); }
+  if (asked) {
+    if (manageBooks) history.replaceState(null, '', location.pathname);
+    searchField.value = asked;
+    search();
+  }
   $('.book').hidden = false;
   (pending ? $('#review h2') : $('#search')).focus({ preventScroll: true });
 }

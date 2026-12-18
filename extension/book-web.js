@@ -12,12 +12,15 @@ form.addEventListener('submit', async event => {
   const key = field.value.trim();
   field.value = '';
   form.elements.open.disabled = true;
+  form.elements.open.textContent = 'Opening…';
+  document.querySelector('#unlock-error').textContent = '';
   try {
     await openBook(key);
     form.remove();
   } catch (error) {
     document.querySelector('#unlock-error').textContent = error.message;
     form.elements.open.disabled = false;
+    form.elements.open.textContent = 'Open book';
     field.focus();
   }
 });
@@ -68,6 +71,10 @@ async function openBook(token) {
     watchBook: (_held, render) => { announce = render; },
   });
 
+  // Reloading releases the in-memory session and returns to the key prompt.
+  const lock = document.querySelector('#lock');
+  lock.hidden = false;
+  lock.onclick = () => location.reload();
   const sync = force => {
     if (!document.hidden) (force ? store.refresh() : store.sync()).catch(() => {});
   };

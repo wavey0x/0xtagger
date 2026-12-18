@@ -31,6 +31,10 @@ git clone https://github.com/wavey0x/0xtagger.git
 1. Open `brave://extensions` or `chrome://extensions`, enable **Developer mode**, and **Load unpacked** → this project's `extension` folder.
 2. Enable the website in the popup. Click the purple tag glyph beside an address, or use the popup's search field to find and tag any full `0x` address.
 
+Use ↑ and ↓ to move through matches. Enter opens one, and ⌘ C or Ctrl C copies its full checksummed address when no text is selected. [See all shortcuts](INSTALL.md#find-a-wallet).
+
+[Popup](docs/images/popup-search.png) · [Edit tags](docs/images/popup-editor.png) · [Address book](docs/images/address-book-light.png) · [Dark mode](docs/images/address-book-dark.png) · [Mobile](docs/images/address-book-mobile.png) · [Appearance](docs/images/popup-appearance.png)
+
 #### Sharing a book between devices
 
 Run a server, with Python 3.10+ and [uv](https://docs.astral.sh/uv/getting-started/installation/):
@@ -48,7 +52,7 @@ uv run 0xtagger keys create extension --role writer --connect-url http://127.0.0
 For a private browser view of that same book, [serve it through Tailscale](INSTALL.md#browse-privately-through-tailscale).
 Open the book URL and enter a separate reader or writer key. Each named key can be revoked independently.
 
-![The compact translucent editor adding a tag directly to a transfer list](docs/images/editor.png)
+![The compact editor adding a tag directly to a transfer list](docs/images/editor.png)
 
 <sub>Editor screenshot uses sample data.</sub>
 

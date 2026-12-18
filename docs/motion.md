@@ -11,7 +11,7 @@ Feedback belongs to the action that caused it. Keep the target under the pointer
 | Search or navigate | Keep filtering still. Use a short directional transition for result details, the editor, settings, connection and return navigation. |
 | Add, remove or reorder a tag | Bring in one new field. Mark removal in place with Undo. During drag, move the held row with the pointer and slide displaced rows into their slots. Escape cancels. Alt + Up or Down reorders from the field. |
 | Save or copy | Draw a check on the affected control. An explicit save gets a brief green confirmation before closing. Moving on or adding another line never waits for it. A copy check stays for 1.5 seconds and clears when its address changes. |
-| Review an import | Reveal the drop target while carrying a file. Fade in the review once. Strike through a single excluded row and offer Put back without moving the button. Page changes stay immediate. |
+| Review an import | Reveal the drop target while carrying a file. Fade in the review once. Strike through unchecked rows in place. Show partial selection on the shared checkbox. Page changes stay immediate. |
 | Sync, validation or conflict | Spin only during a slow manual refresh. A refused write can nudge once. Retain the draft and explain the issue in text. Show conflicts in place. |
 | Hints and disclosures | Wait for a brief pause before showing a useful hint. Clear it on input, scrolling or removal. Reveal details without moving the trigger. |
 

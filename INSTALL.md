@@ -34,11 +34,33 @@ Open 0xtagger on a website and turn on the switch beside its hostname. Approve C
 
 The line below the hostname reports what 0xtagger found in the main page. It counts each address once per network, even when several rows show the same wallet. Embedded frames are excluded from the count. If the page has addresses but no matching tags, check the active book at the bottom of the popup. If tagging pauses, try **Retry** or follow the reload instructions.
 
-Search by tag or paste a full `0x` address. Use **Results** or Escape to go back after choosing a match. In the popup editor, **Save** or Enter writes the changes. **Cancel**, × and Escape close the editor without saving. **Appearance** previews tag styling for all sites. **Open book** opens the full address book for browsing, bulk work, importing and exporting.
+### Find a wallet
 
-On a website, click the purple tag glyph beside an address to edit its tags. The first tag is the default. Use + to append another and Alt with the arrow keys to reorder. In this inline editor, Enter or clicking away saves the draft. Escape discards it. The eye switch temporarily reveals the website's original presentation for that wallet until you turn it back on, refresh, navigate or switch books.
+Search for a tag or alias, or paste a full `0x` address. The popup groups matches by wallet. Choose one to see its names by network. **Results** or Escape takes you back. **Open book** carries your search into the full address book, where you can also filter by network and source. **Appearance** previews tag styles on both light and dark sites.
 
-The network beside each tag determines where it applies. New tags default to **All networks**, including names suggested by a website. Existing tags keep their saved scope. The popup and full-page book can choose a network for new tags. Removing a network override reveals global tags.
+| To | Use |
+| --- | --- |
+| Focus search in the full book | `/` |
+| Move through matches | ↑ and ↓, then keep typing to refine the search |
+| Open the highlighted match or start tagging a new address | Enter |
+| Copy the full checksummed address | ⌘ C or Ctrl C, with no text selected |
+| Return to search from a result, or clear a query | Escape |
+
+On a small screen, tap a shortened address in the book to see every digit. The copy button always copies the full address.
+
+### Edit tags
+
+On a website, click the purple tag beside an address. The eye switch reveals the website's original display for that wallet until you turn it back on, refresh, navigate or switch books.
+
+The first tag on a network is the one shown on websites. Use **Add tag** or Shift + Enter for another name. Drag the handles or use Alt + ↑ or ↓ to reorder names on the same network. A new name starts on **All networks** unless you choose a network. A network-specific name takes precedence there. Removing it reveals the all-networks name.
+
+**Save** or Enter writes your changes. When adding several names, Enter on each new line saves and opens another line. Use ⌘ Enter or Ctrl Enter to save and finish. In the popup, × discards a draft. In the book and on websites, clicking away or using the checkmark saves an edited draft. **Cancel** and Escape discard it.
+
+In the full book, **Remove all tags** marks the address for removal across networks, including its descriptions. In any editor, removing the last name changes **Save** to **Remove**. Use **Undo** to restore a line, **Cancel** to keep everything, or **Remove** to confirm. Clicking away keeps the address.
+
+### Import a book
+
+Choose **Import** or drop a 0xtagger export, Safe address book or Safe signer CSV onto the full book. If the file has no network assignments, you can choose a network for the import. Uncheck names to leave them out. **Select all** covers every review page. Existing records are kept.
 
 ## Keep a book on a server
 
@@ -75,7 +97,7 @@ For the extension, open the address book menu, choose **Connect to a server**, a
 
 Connecting and copying are separate: a book opens as it is. If it is empty and the previous book was not, its empty view offers to copy those addresses. The copy is the same single transaction a file import gets.
 
-Books are separate and switching between them changes neither, so the book on your device stays exactly as it was while you use one kept on a server. A book is renamed in its own row in the list: hover it and click the pencil, or press F2 with the row focused. The trash button beside the book name removes the book that is open — removing one kept on a server only forgets it here, while removing one kept on this device deletes its addresses. **Import** in the full-page book carries addresses from an exported file into the book that is open.
+Switching books leaves the contents of each one intact. To rename a book, open the book menu and use its pencil or focus the name and press F2. In the full address book, **Remove this book** appears in that menu when you have more than one book. Removing a server book forgets the connection on this device. Deleting a local book requires typing its name and permanently deletes its addresses.
 
 For a book kept on a server, sync is a read-only snapshot pull, asked for where you are about to look at the book: opening the popup, switching to it, a page coming back to the front, opening an editor, and startup — at most once a minute however many of those arrive together, plus a five-minute backstop and the manual refresh. The pull is conditional, so a book that has not changed answers in a few hundred bytes and nothing downstream is told anything. A book kept on this device is never pulled, since nothing else writes it. Failed pulls keep the previous copy. An explicit save is the only operation that changes a book; saving to a server book needs that server. Conflicting or failed saves preserve the draft. A confirmed import travels in one atomic request, with a limit of 5,000 changes.
 
@@ -87,7 +109,7 @@ Keep the helper on loopback and forward a private HTTPS path to it:
 tailscale serve --bg --https=443 --set-path=/0xtagger/ http://127.0.0.1:8712
 ```
 
-Open the ordinary book URL and enter a dedicated key saved in your password manager. The hosted page keeps the key and records in tab memory. Reloading clears both and asks for the key again. An open tab can search its last snapshot through an outage. Tailscale grants control network reachability. The API checks the book key on every request for records and requires a writer key on every mutation, through every route.
+Open the ordinary book URL and enter a dedicated key saved in your password manager. The hosted page keeps the key and records in tab memory. Use the lock button or reload the tab to clear both and return to the key prompt. An open tab can search its last snapshot through an outage. Tailscale grants control network reachability. The API checks the book key on every request for records and requires a writer key on every mutation, through every route.
 
 ## Look an address up from the terminal
 
@@ -205,7 +227,7 @@ uv run 0xtagger serve --port 8713 --data-dir /path/to/book
 
 In the browser, records live in the extension's IndexedDB database, keyed by book, network scope and address; the books themselves — their names, where each is kept, and any access keys — live in extension storage restricted to trusted contexts. The `unlimitedStorage` permission is what keeps that database exempt from being evicted under storage pressure, so do not remove it as redundant.
 
-**Export book** on the full-page view downloads the selected book's records without credentials. For a complete server backup, stop the helper and copy `tags.sqlite3`, which includes the key verifiers. Restoring an older snapshot also restores its key permissions: review the key list and revocations before reopening access. Restore the database to that installation's data directory before restarting. Switching APIs does not transfer or merge data.
+**Export** downloads every record in the selected book without credentials, even when a filter is active. For a complete server backup, stop the helper and copy `tags.sqlite3`, which includes the key verifiers. Restoring an older snapshot also restores its key permissions: review the key list and revocations before reopening access. Restore the database to that installation's data directory before restarting. Switching APIs does not transfer or merge data.
 
 ## Updates and privacy
 

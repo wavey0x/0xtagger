@@ -1,4 +1,5 @@
 import { COLORS, THEMES } from './colors.js';
+import { chainLogos } from './vendor/chain-logos.js';
 
 // Shared brand source: the tag button the extension paints on pages (TAG_ICON),
 // at toolbar weight, so the icon in the toolbar and the control on the page are
@@ -76,3 +77,34 @@ export function confirmCopied(button, tag = 'Copied') {
   if (state.title) button.title = tag;
   state.timer = setTimeout(() => resetCopy(button), COPIED_CHECK_MS);
 }
+
+export const networkMark = scope => scope === 'global' ? GLOBE_ICON : chainLogos[scope.slice(7)] || '<i class="dot"></i>';
+
+// Symmetric, locally drawn address cues. The checksum beside each mark is
+// still the address to verify and the only value a copy button writes.
+export function walletMark(seed) {
+  // Two paths keep a long book from creating a DOM node per pixel.
+  const pixels = ['', ''];
+  for (let y = 0; y < 5; y++) {
+    for (let x = 0; x < 5; x++) {
+      const column = Math.min(x, 4 - x);
+      const bits = (seed[y] >> (column * 2)) & 3;
+      if (bits) pixels[bits === 1 ? 0 : 1] += `M${5.5 + 4 * x} ${5.5 + 4 * y}h3v3h-3Z`;
+    }
+  }
+  const hue = Math.round(seed[5] * 360 / 256);
+  return `<svg class="wallet-mark" viewBox="0 0 30 30" fill="currentColor" aria-hidden="true" style="color:light-dark(oklch(51% .125 ${hue}),oklch(79% .115 ${hue}))">
+    <rect width="30" height="30" rx="9" opacity=".13"/>
+    <path stroke="currentColor" stroke-linejoin="round" opacity=".3" d="${pixels[0]}"/>
+    <path stroke="currentColor" stroke-linejoin="round" d="${pixels[1]}"/></svg>`;
+}
+
+const outline = d => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+export const SEARCH_ICON = outline('M11.8 6.8a5 5 0 1 1-10 0 5 5 0 1 1 10 0ZM10.5 10.5l3.7 3.7');
+export const BOOK_ICON = outline('M5 2h7a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 12 14H5a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 5 2ZM2 5h3M2 8h3M2 11h3M8 5h3');
+export const IMPORT_ICON = outline('M8 10V1.8M4.7 5.2 8 1.8l3.3 3.4M2 10v2.5A1.5 1.5 0 0 0 3.5 14h9a1.5 1.5 0 0 0 1.5-1.5V10');
+export const EXPORT_ICON = outline('M8 1.8V10M4.7 6.7 8 10l3.3-3.3M2 10v2.5A1.5 1.5 0 0 0 3.5 14h9a1.5 1.5 0 0 0 1.5-1.5V10');
+export const BACK_ICON = outline('m7.5 3-5 5 5 5M3 8h10.5');
+export const LOCK_ICON = outline('M5 7V5a3 3 0 0 1 6 0v2M4 7h8a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1ZM8 10v1');
+export const FILTER_ICON = outline('M1.5 4h13M4 8h8M6.5 12h3');
+export const NOTE_ICON = outline('M3 3a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v6l-5 5H4a1 1 0 0 1-1-1ZM8 14v-4a1 1 0 0 1 1-1h4M6 5.5h4');

@@ -283,7 +283,7 @@ test('installed extension: a book that works with no setup, moving it to a serve
     await book.getByRole('button', { name: 'Cancel', exact: true }).click();
     const added='0x'+'ef'.repeat(20);
     await book.getByRole('button', { name: '+ Add address', exact: true }).click();
-    await book.locator('#manual-address').fill(added); await book.locator('#network').fill('8453');
+    await book.locator('#manual-address').fill(added); await book.getByRole('combobox', { name: 'Network', exact: true }).selectOption('eip155:8453');
     // Even before the first tag, the destination is the book the entry began in.
     await switchTo('Remote');
     await expect(book.getByRole('button',{name:'Add tags',exact:true})).toBeDisabled();
@@ -316,6 +316,8 @@ test('installed extension: a book that works with no setup, moving it to a serve
     await book.setViewportSize({ width: 375, height: 800 });
     await expect(book.locator('#results .address-short')).toBeVisible();
     await expect(book.locator('#results .address-full')).toBeHidden();
+    await book.locator('#results .address-short').click();
+    await expect(book.locator('#results .address-full')).toHaveText(checksumAddress(added));
     await expect(book.locator('#results .address-value .copy')).toHaveCount(1);
     await book.bringToFront();
     await book.locator('#results .copy').click();
@@ -332,10 +334,17 @@ test('installed extension: a book that works with no setup, moving it to a serve
     expect(exported.records).toContainEqual(addedRecord);
     expect(JSON.stringify(exported)).not.toContain('token');
     await book.locator('.record').click();
-    await book.getByRole('button', { name: 'Remove tags', exact: true }).click();
+    const removeAll = book.getByRole('button', { name: 'Remove all tags', exact: true });
+    await removeAll.click();
+    await book.getByRole('button', { name: 'Undo removal of tag 1' }).press('Enter');
+    await expect(book.getByRole('textbox', { name: 'Tag 1' })).toHaveValue('New Base wallet');
+    await removeAll.click();
+    await book.getByRole('button', { name: 'Close editor' }).click();
     expect((await (await api.get(local+'/tags')).json()).records).toContainEqual(addedRecord);
-    // Removing marks every line and leaves focus on the first one's undo; Enter saves.
-    await expect(book.locator('.remove').first()).toBeFocused();
+    await book.locator('.record').click();
+    await removeAll.click();
+    // Only confirming the destructive button may remove the entire address.
+    await expect(book.getByRole('button', { name: 'Remove', exact: true })).toBeFocused();
     await book.keyboard.press('Enter');
     await expect(book.getByRole('dialog')).toHaveCount(0);
     expect((await (await api.get(local+'/tags')).json()).records.some(record=>record.address===added)).toBe(false);
@@ -372,7 +381,8 @@ test('installed extension: a book that works with no setup, moving it to a serve
     await reopened.keyboard.press('Escape');
     // The two removals: forgetting a server book leaves the server holding it,
     // while removing one kept here is the only way addresses are lost.
-    await reopened.locator('#remove-book').click();
+    await reopened.locator('#location').click();
+    await reopened.getByRole('menuitem', { name: 'Remove this book' }).click();
     await expect(reopened.locator('#remove-copy')).toContainText('keeps its 1 address');
     await expect(reopened.locator('#confirm-remove')).toHaveText('Remove');
     // Forgetting a book the server still holds costs nothing, so nothing is asked.
@@ -383,13 +393,15 @@ test('installed extension: a book that works with no setup, moving it to a serve
     await expect(reopened.locator('#remove-dialog')).toBeHidden();
     await switchTo('Local notebook');
     await expect(reopened.locator('#location')).toHaveText('Local notebook');
-    await reopened.locator('#remove-book').click();
+    await reopened.locator('#location').click();
+    await reopened.getByRole('menuitem', { name: 'Remove this book' }).click();
     await reopened.locator('#confirm-remove').click();
     await expect(reopened.locator('#remove-dialog')).toBeHidden();
     // The server still has every record the forgotten book was showing.
     expect((await (await api.get(local+'/tags')).json()).records.length).toBeGreaterThan(0);
     await expect(reopened.locator('#location')).not.toHaveText('Local notebook');
-    await reopened.locator('#remove-book').click();
+    await reopened.locator('#location').click();
+    await reopened.getByRole('menuitem', { name: 'Remove this book' }).click();
     await expect(reopened.locator('#remove-copy')).toContainText('cannot be undone');
     await expect(reopened.locator('#confirm-remove')).toHaveText('Delete');
     // Addresses are only ever lost on purpose: the book's own name unlocks it.
@@ -419,7 +431,11 @@ test('installed extension: a book that works with no setup, moving it to a serve
     await last.click();
     await reopened.getByRole('textbox', { name: 'Tag 1' }).press('Escape');
     await expect(last).toBeFocused();
+    await reopened.locator('#search').fill('Carried');
     await reopened.locator('#search').fill('Carried in 199');
+    await reopened.locator('#search').press('Enter');
+    await expect(reopened.getByRole('dialog').locator('code')).toHaveText(checksumAddress(carried[199].address));
+    await reopened.keyboard.press('Escape');
     await expect(reopened.locator('#results tr')).toHaveCount(1);
     await expect(reopened.locator('#shown')).toBeHidden();
 
@@ -432,7 +448,8 @@ test('installed extension: a book that works with no setup, moving it to a serve
       await reopened.getByRole('menuitemradio', { name: new RegExp(name) }).click();
     };
     await pick('Remote');
-    await reopened.locator('#remove-book').click();
+    await reopened.locator('#location').click();
+    await reopened.getByRole('menuitem', { name: 'Remove this book' }).click();
     // Forgetting a server book loses nothing, so it asks for nothing typed.
     await expect(reopened.locator('#remove-name')).toBeHidden();
     await reopened.locator('#confirm-remove').click();
@@ -554,6 +571,17 @@ test('popup finder searches, copies and adds an address in a chosen scope', asyn
     await expect(popup.locator('.lookup-item')).toHaveCount(1);
     await expect(popup.locator('.lookup-item'))
       .toHaveAccessibleName(/^Base payroll, Base, 0x.+, Show address details$/);
+    // A blocked clipboard still offers the entire checksum, never the
+    // shortened string printed beside the matching name.
+    await popup.evaluate(() => {
+      navigator.clipboard.writeText = async () => { throw new Error('Unavailable'); };
+    });
+    await popup.locator('.lookup-copy').click();
+    await expect(lookup).toHaveValue(display);
+    expect(await lookup.evaluate(field => field.value.slice(field.selectionStart, field.selectionEnd))).toBe(display);
+    await popup.evaluate(() => { delete navigator.clipboard.writeText; });
+    await lookup.press('Escape');
+    await expect(lookup).toHaveValue('payroll');
     await popup.locator('.lookup-copy').click();
     await expect(popup.getByRole('button', { name: `Copied ${display}` })).toBeVisible();
     await lookup.press('ArrowDown');
@@ -604,11 +632,34 @@ test('popup finder searches, copies and adds an address in a chosen scope', asyn
     await popup.locator('#lookup-result .lookup-item').nth(1).click();
     await expect(popup.locator('#editor-host .save-scope').first()).toHaveText('Base');
     await popup.getByRole('button', { name: 'Close editor' }).click();
+    // A scoped result stays the keyboard target even with a global tag.
+    await lookup.fill('payroll');
+    await lookup.selectText();
+    await lookup.press('ControlOrMeta+c');
+    await site.bringToFront();
+    expect(await site.evaluate(() => navigator.clipboard.readText())).toBe('payroll');
+    await popup.bringToFront();
+    await lookup.press('End');
+    await lookup.press('ControlOrMeta+c');
+    await expect(popup.getByRole('button', { name: `Copied ${display}` })).toBeVisible();
+    await site.bringToFront();
+    expect(await site.evaluate(() => navigator.clipboard.readText())).toBe(display);
+    await popup.bringToFront();
+    await lookup.press('Enter');
+    await lookup.press('Enter');
+    await expect(popup.getByRole('textbox', { name: 'Tag 1' })).toHaveValue('Revised payroll');
+    await expect(popup.locator('#editor-host .save-scope').first()).toHaveText('Base');
+    await popup.keyboard.press('Escape');
     await lookup.fill('Universal');
     await expect(popup.locator('#lookup-result .lookup-item')).toHaveCount(1);
     await expect(popup.locator('#lookup-result .lookup-name strong')).toHaveText('Universal');
     await expect(popup.locator('#lookup-result .lookup-item small')).toContainText('Everywhere');
     await expect(popup.locator('#lookup-result .lookup-item')).not.toContainText('Alias:');
+    await lookup.press('Enter');
+    await lookup.press('Enter');
+    await expect(popup.getByRole('textbox', { name: 'Tag 2' })).toBeFocused();
+    await expect(popup.getByRole('textbox', { name: 'Tag 2' })).toHaveValue('Universal');
+    await popup.keyboard.press('Escape');
     await lookup.fill(address.slice(0, 12));
     await expect(popup.locator('#lookup-result .lookup-item')).toHaveCount(1);
 
@@ -768,13 +819,15 @@ test('installed extension: a file is reviewed before it lands, and a page cannot
     await expect(book.locator('#confirm-import')).toHaveText('Import 1 name');
 
     // Changing the one network choice reworks the screen before anything lands.
-    await book.locator('#review-network').fill('8453');
+    await book.getByRole('combobox', { name: 'Import network' }).selectOption('eip155:8453');
     await expect(book.locator('#review-rows')).toContainText('Base');
-    await book.getByRole('button', { name: 'Leave out dudesahn' }).click();
+    const include = book.getByRole('checkbox', { name: /^Import dudesahn on / });
+    await include.uncheck();
     await expect(book.locator('#confirm-import')).toBeDisabled();
-    await book.locator('#review-network').fill('');
-    await book.getByRole('button', { name: 'Put back dudesahn' }).click();
-    await expect(book.getByRole('button', { name: 'Leave out dudesahn' })).toBeFocused();
+    await book.getByRole('combobox', { name: 'Import network' }).selectOption('global');
+    await expect(include).not.toBeChecked();
+    await include.check();
+    await expect(include).toBeFocused();
     await expect(book.locator('#confirm-import')).toHaveText('Import 1 name');
 
     await book.locator('#confirm-import').click();
@@ -900,10 +953,17 @@ test('installed extension: a file is reviewed before it lands, and a page cannot
     await book.locator('#import-file').setInputFiles({
       name: 'many.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(many)),
     });
-    await book.getByRole('button', { name: 'Leave out Wallet 0', exact: true }).click();
+    const all = book.getByRole('checkbox', { name: /Select all/ });
+    await all.uncheck();
     await book.getByRole('button', { name: 'Next', exact: true }).click();
-    await book.getByRole('button', { name: 'Leave out Wallet 100', exact: true }).click();
-    await book.locator('#review-network').fill('8453');
+    await expect(book.getByRole('checkbox', { name: /^Import Wallet 100 on / })).not.toBeChecked();
+    await all.check();
+    await book.getByRole('button', { name: 'Previous', exact: true }).click();
+    await expect(book.getByRole('checkbox', { name: /^Import Wallet 0 on / })).toBeChecked();
+    await book.getByRole('checkbox', { name: /^Import Wallet 0 on / }).uncheck();
+    await book.getByRole('button', { name: 'Next', exact: true }).click();
+    await book.getByRole('checkbox', { name: /^Import Wallet 100 on / }).uncheck();
+    await book.getByRole('combobox', { name: 'Import network' }).selectOption('eip155:8453');
     await book.getByRole('button', { name: 'Import 99 names' }).click();
     await expect(book.locator('#message')).toContainText('99 names imported');
     const imported = await book.evaluate(async () =>

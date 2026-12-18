@@ -89,6 +89,14 @@ export function scopeName(scope) {
   return byChain.get(chain)?.name || `Chain ${chain}`;
 }
 
+// Put the network the user came from first. A paste has no such context,
+// so it starts with the default, then the networks in the picker.
+const order = new Map(['global', ...quickNetworks.map(scopeOf)].map((scope, index) => [scope, index]));
+export function compareScopes(a, b, preferred = 'global') {
+  const rank = scope => scope === preferred ? -1 : order.get(scope) ?? order.size;
+  return rank(a) - rank(b) || scopeName(a).localeCompare(scopeName(b), undefined, { numeric: true });
+}
+
 // The short form on the editor's network chip; any other chain shows its ID.
 export function scopeSymbol(scope) {
   if (scope === 'global') return 'ALL';

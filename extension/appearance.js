@@ -29,6 +29,10 @@ export function appearancePanel({ tell, onReloadNeeded }) {
         label.title = name;
         input.setAttribute('aria-label', name);
         sample.innerHTML = COPIED_ICON;
+      } else if (key === 'style') {
+        const chip = document.createElement('em');
+        chip.textContent = name;
+        sample.append(chip);
       } else sample.textContent = name;
       label.append(input, sample);
       parent.append(label);
@@ -63,9 +67,11 @@ export function appearancePanel({ tell, onReloadNeeded }) {
     for (const group of panel.querySelectorAll('.segments')) {
       // Seven styles wrap onto a second row; the marker follows in both axes.
       const selected = [...group.children].indexOf(group.querySelector('input:checked').parentElement);
-      const columns = Number(getComputedStyle(group).getPropertyValue('--choices'));
-      group.style.setProperty('--selected', `${selected % columns * 100}%`);
-      group.style.setProperty('--selected-row', `${Math.floor(selected / columns) * 100}%`);
+      const second = selected >= 4;
+      const columns = group.children.length === 3 || second ? 3 : 4;
+      group.style.setProperty('--columns', columns);
+      group.style.setProperty('--selected', `${(second ? selected - 4 : selected) * 100}%`);
+      group.style.setProperty('--selected-row', second ? '100%' : '0%');
     }
     $('#color-name').textContent = colors[choice.color] || choice.color;
     $('#look-reset').disabled = same(choice, DEFAULT_LOOK);

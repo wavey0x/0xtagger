@@ -51,6 +51,22 @@ test('switching addresses saves the draft first; Escape abandons one; ranking an
   expect(await page.evaluate(() => window.saves.at(-1))).toMatchObject({ address, scope: 'global', tags: ['Operations desk', 'Treasury'], version: 'one' });
 });
 
+test('leaving a site editor cannot erase the last tag and its description', async ({ page }) => {
+  await start(page, { records: [{ ...record, tags: ['Treasury'], description: 'Long-term reserves' }] });
+  await edit(page).click();
+  await page.getByRole('button', { name: 'Remove tag 1' }).click();
+  await page.locator('#native-input').click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(await page.evaluate(() => window.saves)).toEqual([]);
+  await edit(page).click();
+  await expect(input(page)).toHaveValue('Treasury');
+  await page.getByRole('button', { name: 'Remove tag 1' }).click();
+  await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.saves)).toEqual([
+    expect.objectContaining({ address, scope: 'global', tags: [], version: 'one' }),
+  ]);
+});
+
 test('a pasted tag can use all 80 Unicode characters without silently losing its end', async ({ page }) => {
   await start(page);
   await edit(page).click();
@@ -96,6 +112,24 @@ test('each tag line has its own network, and moving one saves both lists', async
     expect.objectContaining({ scope: 'global', tags: ['Treasury'], version: 'one' }),
     expect.objectContaining({ scope: 'eip155:42161', tags: ['Operations'], version: null }),
     expect.objectContaining({ scope: 'eip155:8453', tags: ['Base vault', 'Base router'], version: 'base' }),
+  ]));
+});
+
+test('an arrow changes name priority only among tags on the same network', async ({ page }) => {
+  await start(page, { records: [record, { address, scope: 'eip155:8453', tags: ['Base vault'], version: 'base' }] });
+  await edit(page).click();
+  const vault = page.getByRole('textbox', { name: 'Tag 3', exact: true });
+  await vault.press('Alt+ArrowUp');
+  await expect(vault).toHaveValue('Base vault');
+  // Moving Treasury to Base leaves an unrelated global name between them.
+  await page.getByRole('dialog').locator('.network').first().click();
+  await page.getByRole('listbox').getByRole('option', { name: /Base/ }).click();
+  await vault.press('Alt+ArrowUp');
+  await submit(page);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(await page.evaluate(() => window.saves)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ scope: 'eip155:8453', tags: ['Base vault', 'Treasury'], version: 'base' }),
+    expect.objectContaining({ scope: 'global', tags: ['Operations'], version: 'one' }),
   ]));
 });
 
@@ -298,7 +332,7 @@ test('the tag that opened the editor closes it, saving the draft; the close butt
     createEditor(shadow, { address, state: window.state, save: async draft => { window.saves.push(draft); }, close: () => { window.closings += 1; } });
   }, address);
   await input(page).fill('Kept by closing');
-  await page.getByRole('button', { name: 'Close editor' }).click();
+  await page.getByRole('button', { name: 'Save and close editor' }).click();
   await expect.poll(() => page.evaluate(() => window.closings)).toBe(1);
   expect(await page.evaluate(() => window.saves.at(-1))).toMatchObject({ address, tags: ['Kept by closing', 'Operations'] });
 });

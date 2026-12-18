@@ -1,9 +1,8 @@
 import { findRecord, MAX_DESCRIPTION_LENGTH, matchesDraft, normalizeDescription, normalizeTags, sameTags, sourceName, usableName } from './shared.js';
 import { reorderTags } from './reorder.js';
-import { checksumAddress } from './checksum.js';
-import { chainLogos } from './vendor/chain-logos.js';
-import { quickNetworks, scopeName, scopeSymbol } from './networks.js';
-import { EDITOR_MARK, COPY_ICON, COPIED_ICON, EYE_ICON, EYE_OFF_ICON, GLOBE_ICON, CHEVRON_ICON, CLOSE_ICON, GRIP_ICON, PLUS_ICON, confirmCopied } from './icons.js';
+import { addressIdentity } from './checksum.js';
+import { compareScopes, quickNetworks, scopeName, scopeSymbol } from './networks.js';
+import { EDITOR_MARK, COPY_ICON, COPIED_ICON, EYE_ICON, EYE_OFF_ICON, TRASH_ICON, CHEVRON_ICON, CLOSE_ICON, GRIP_ICON, PLUS_ICON, confirmCopied, networkMark, walletMark } from './icons.js';
 
 const element = (tag, text, attrs = {}) => {
   const node = document.createElement(tag);
@@ -29,19 +28,11 @@ const ACKNOWLEDGE_MS = 280;
 // Every tag is a line of its own with the network it is for. The book keeps one
 // list per network, so a line's network says which list its tag is in, and
 // saving a line rewrites that list (and the one it left, when it moved).
-export function createEditor(container, { address, scope: opened = 'global', state, save, close, onLayout = () => {}, visibility, toggleVisibility, suggestion = null, modal = false, popup = false, newScope = opened, descriptions = false }) {
+export function createEditor(container, { address, scope: opened = 'global', state, save, close, onLayout = () => {}, visibility, toggleVisibility, suggestion = null, modal = false, popup = false, newScope = opened, descriptions = false, focusTag }) {
   const book = state.activeBook;
-  const bookName = popup || state.books.length > 1 ? state.bookName : '';
-  const displayAddress = checksumAddress(address);
+  const bookName = modal || popup || state.books.length > 1 ? state.bookName : '';
+  const { display: displayAddress, seed } = addressIdentity(address);
   const own = findRecord(state.records, address, opened);
-  // The network the editor was opened for comes first: it is what this page
-  // shows. All networks follows, then the quick networks in their usual order.
-  const rank = scope => {
-    if (scope === opened) return -2;
-    if (scope === 'global') return -1;
-    const quick = quickNetworks.findIndex(network => `eip155:${network.chain}` === scope);
-    return quick >= 0 ? quick : quickNetworks.length;
-  };
   // What each network's list said when the editor last read it, and the
   // version a save to it must match.
   const seen = new Map();
@@ -51,7 +42,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   let description = '';
   const read = from => {
     seen.clear();
-    const held = from.records.filter(item => item.address === address).sort((a, b) => rank(a.scope) - rank(b.scope));
+    const held = from.records.filter(item => item.address === address).sort((a, b) => compareScopes(a.scope, b.scope, opened));
     for (const record of held) seen.set(record.scope, { tags: record.tags, version: record.version || null, description: record.description || '' });
     description = known(opened).description || '';
     lines = held.flatMap(record => record.tags.map(tag => line(tag, record.scope)));
@@ -69,7 +60,10 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   // The new line shows only when it is needed: for an address with no tags,
   // or once "+" is pressed. Otherwise the list is just the tags.
   let adding = false;
-  const all = () => (!lines.length || adding || fresh.tag.trim() ? [...lines, fresh] : [...lines]);
+  // Manual entry for a new network may already have tags on another.
+  // Start on the requested blank line, leaving the existing names alone.
+  const needsLine = () => !lines.length || (modal && !seen.has(opened));
+  const all = () => (needsLine() || adding || fresh.tag.trim() ? [...lines, fresh] : [...lines]);
   // Compared as a save would store it, so a stray space is not an edit.
   const pending = item => !item.saved ? Boolean(item.tag.trim())
     : item.removed || item.moved || item.tag.trim() !== item.saved.tag || item.scope !== item.saved.scope;
@@ -79,6 +73,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   const untouched = () => Boolean(prefill) && !lines.length && fresh.tag.trim() === prefill.name;
   const descriptionDirty = () => descriptions && description.replace(/\r\n?/g, '\n').trim() !== (known(opened).description || '');
   const edited = () => (!untouched() && all().some(pending)) || descriptionDirty();
+  const removingAddress = () => seen.size > 0 && all().every(item => item.removed || !item.tag.trim());
   let phase = 'idle';
   let closed = false;
   let confirmation;
@@ -88,7 +83,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   const panel = element(modal ? 'dialog' : 'section', undefined, { class: 'editor', role: 'dialog', 'aria-label': 'Edit wallet tags' });
   panel.innerHTML = `
     <header>
-      <span class="brand" role="img" aria-label="0xtagger">${EDITOR_MARK}</span>
+      ${modal || popup ? walletMark(seed) : `<span class="brand" role="img" aria-label="0xtagger">${EDITOR_MARK}</span>`}
       <code></code>
       <button type="button" class="quiet copy" aria-label="Copy">${COPY_ICON}</button>
       <span class="source"></span>
@@ -99,12 +94,12 @@ export function createEditor(container, { address, scope: opened = 'global', sta
       <div class="lines"></div>
       <div class="extras">
         ${descriptions ? `<details class="description"><summary></summary><textarea autocomplete="off" data-bwignore="true"></textarea></details>` : ''}
-        ${modal && own ? '<button type="button" class="quiet clear">Remove tags</button>' : ''}
+        ${modal && own ? `<button type="button" class="quiet clear" title="Remove tags on every network">${TRASH_ICON}Remove all tags</button>` : ''}
       </div>
     </div>
     <p class="notice" role="status"></p><div class="conflict" hidden></div>
     <div class="foot">
-      <button type="button" class="quiet add" aria-label="Add tag">${PLUS_ICON}Add tag</button>
+      <button type="button" class="quiet add" aria-label="Add tag" title="Add tag (Shift + Enter)" aria-keyshortcuts="Shift+Enter">${PLUS_ICON}Add tag</button>
       <button type="button" class="quiet discard" title="Leave without saving (Esc)" hidden>Cancel</button>
       <button type="button" class="save" title="Save (Enter)">Save</button>
     </div>
@@ -112,13 +107,13 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   if (popup) panel.classList.add('popup');
   container.replaceChildren(panel);
   const get = selector => panel.querySelector(selector);
-  if (popup) get('code').classList.add('whole');
+  if (popup || modal) get('code').classList.add('whole');
   get('.save').onclick = event => { if (event.isTrusted) commit(all().filter(pending)); };
   // A description belongs to the network the editor was opened for. Like the
   // tags, it saves on leaving; Enter is a line break, so Cmd/Ctrl+Enter saves.
   if (descriptions) {
     const input = get('.description textarea');
-    input.setAttribute('aria-label', `Description for ${scopeName(opened)}`);
+    input.placeholder = 'Add context about this address';
     get('.description').open = Boolean(description);
     input.oninput = event => {
       // Cap the inserted portion, preserving the text after the caret.
@@ -141,8 +136,9 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     const title = `${description ? 'Description' : 'Add description'} · ${scopeName(opened)}`;
     if (summary.textContent !== title) summary.textContent = title;
     const input = get('.description textarea');
+    input.setAttribute('aria-label', `Description for ${scopeName(opened)}`);
     if (input.value !== description) input.value = description;
-    input.disabled = phase !== 'idle' || activeState.readOnly === true;
+    input.disabled = phase !== 'idle' || activeState.readOnly === true || activeState.activeBook !== book;
     input.classList.toggle('dirty', descriptionDirty());
   }
   // The whole address is in the text, so selecting or reading it gives all of
@@ -150,7 +146,8 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   get('code').append(element('span', displayAddress.slice(0, 6)), element('span', displayAddress.slice(6, -4), { class: 'fold' }), element('span', displayAddress.slice(-4)));
   get('code').title = displayAddress;
   const origin = modal && own?.source ? `Source: ${sourceName(own.source)}` : '';
-  get('.source').textContent = [bookName, origin].filter(Boolean).join(' · ');
+  get('.source').textContent = bookName;
+  if (origin) get('.source').append(element('small', origin));
   get('.source').title = [bookName ? `Saving to ${bookName}` : 'Saving to your address book', origin].filter(Boolean).join(' · ');
   get('.source').setAttribute('aria-label', get('.source').title);
   get('.copy').title = `Copy ${displayAddress}`;
@@ -168,7 +165,9 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   // Escape is the way to leave without saving. A website script cannot save
   // by faking a click, so one leaves an edited draft where it is.
   async function leave(trusted) {
-    if (phase !== 'idle' || !edited()) { finish(); return true; }
+    // Removing the entire address also removes its descriptions. Only the
+    // explicit Remove action or Enter in a field can confirm that decision.
+    if (phase !== 'idle' || !edited() || removingAddress()) { finish(); return true; }
     if (!trusted) return false;
     await commit(all().filter(pending), { leaving: true });
     return closed;
@@ -230,7 +229,13 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   }
   else get('.close').onclick = event => leave(event.isTrusted);
   if (modal) panel.addEventListener('cancel', event => { event.preventDefault(); finish(); });
-  if (get('.clear')) get('.clear').onclick = () => { lines.forEach(item => { item.removed = true; }); fresh = blank(); adding = false; renderLines(null); get('.remove')?.focus(); };
+  if (get('.clear')) get('.clear').onclick = () => {
+    if (fresh.tag.trim()) { lines.push(fresh); fresh = blank(); }
+    for (const item of lines) item.removed = true;
+    adding = false;
+    renderLines(null);
+    get('.save').focus();
+  };
   get('.copy').onclick = async () => {
     try {
       await navigator.clipboard.writeText(displayAddress);
@@ -241,7 +246,6 @@ export function createEditor(container, { address, scope: opened = 'global', sta
 
   // Menus on a site use the browser's top layer to escape clipping. A
   // toolbar popup sizes itself from its content, so its list opens in flow.
-  const networkMark = choice => (choice === 'global' ? GLOBE_ICON : chainLogos[choice.slice(7)] || '<i class="dot"></i>');
   if (popup) { menu.removeAttribute('popover'); menu.hidden = true; }
   function placeMenu() {
     if (popup || !menuFor) return;
@@ -275,10 +279,14 @@ export function createEditor(container, { address, scope: opened = 'global', sta
       option.append(element('span', scopeName(choice), { class: 'name' }));
       const named = choice !== 'global' && known(choice).tags.join(', ');
       if (named) { option.append(element('i', undefined, { class: 'own', 'aria-label': 'Has tags' })); option.title = named; }
-      option.append(element('span', scopeSymbol(choice), { class: 'symbol' }));
+      const symbol = scopeSymbol(choice);
+      if (!scopeName(choice).endsWith(symbol)) option.append(element('span', symbol, { class: 'symbol' }));
       option.onclick = () => {
         closeMenu();
         item.scope = choice;
+        // Before the first tag exists, its network also owns the new
+        // description. Existing notes always stay tied to their record.
+        if (modal && !seen.size && !lines.length) opened = newScope = choice;
         showLine(item);
         updateControls();
         rowOf(item).querySelector('textarea').focus({ preventScroll: true });
@@ -379,8 +387,10 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     const waiting = pending(item);
     row.classList.toggle('dirty', waiting);
     row.classList.toggle('removed', item.removed);
+    row.dataset.scope = item.scope;
     row.querySelector('.network-mark').innerHTML = networkMark(item.scope);
-    row.querySelector('.symbol').textContent = scopeSymbol(item.scope);
+    const symbol = scopeSymbol(item.scope);
+    row.querySelector('.symbol').textContent = symbol.length > 7 ? symbol.slice(0, 2) + '…' + symbol.slice(-3) : symbol;
     row.querySelector('.save-scope').textContent = scopeName(item.scope);
     row.querySelector('.network').title = `Network: ${scopeName(item.scope)}`;
     row.querySelector('.network').classList.toggle('everywhere', item.scope === 'global');
@@ -389,19 +399,31 @@ export function createEditor(container, { address, scope: opened = 'global', sta
       const index = Number(row.dataset.index) + 1;
       // A removed line says what will happen and offers the way back in words.
       if (item.removed) remove.textContent = 'Undo'; else remove.innerHTML = CLOSE_ICON;
-      remove.setAttribute('aria-label', `${item.removed ? 'Keep' : 'Remove'} tag ${index}`);
-      remove.title = item.removed ? 'Keep this tag' : 'Remove tag';
+      remove.setAttribute('aria-label', `${item.removed ? 'Undo removal of' : 'Remove'} tag ${index}`);
+      remove.title = item.removed ? 'Undo removal' : 'Remove tag';
     }
   }
   function updateControls() {
     updateVisibility();
     showDescription();
     const items = all();
-    const busy = phase !== 'idle' || activeState.readOnly === true;
+    const busy = phase !== 'idle' || activeState.readOnly === true || activeState.activeBook !== book;
     if (panel.dataset.phase !== phase) panel.dataset.phase = phase;
+    // Priority only has meaning among names on the same network.
+    const counts = new Map();
+    for (const item of lines) if (!item.removed) counts.set(item.scope, (counts.get(item.scope) || 0) + 1);
+    // Keep the saved lines in place while their confirmation is visible.
+    if (phase !== 'saved') get('.lines').classList.toggle('ranked', [...counts.values()].some(count => count > 1));
     panel.querySelectorAll('.row').forEach((row, index) => {
       const item = items[index];
-      row.querySelector('textarea').disabled = busy || Boolean(item?.removed);
+      const input = row.querySelector('textarea');
+      input.disabled = busy || item.removed;
+      const grip = row.querySelector('.grip');
+      if (grip && phase !== 'saved') {
+        grip.hidden = item.removed || counts.get(item.scope) < 2;
+        if (grip.hidden) input.removeAttribute('aria-keyshortcuts');
+        else input.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
+      }
       row.querySelector('.network').disabled = busy;
       const remove = row.querySelector('.remove');
       if (remove) remove.disabled = busy;
@@ -416,12 +438,24 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   // reassign disabled states on every other field at the keyboard repeat rate.
   function updateActions() {
     const changed = edited();
-    get('.add').hidden = (!lines.length || adding) && !fresh.tag.trim();
+    const removing = changed && removingAddress();
+    panel.classList.toggle('removing', removing);
+    if (descriptions) get('.description textarea').readOnly = removing;
+    get('.add').hidden = (needsLine() || adding) && !fresh.tag.trim();
     get('.discard').hidden = !popup && !changed;
-    if (!popup) get('.close').title = changed ? 'Save and close' : 'Close';
+    if (!popup) {
+      const closeButton = get('.close');
+      const title = changed && !removing ? 'Save and close' : 'Close';
+      if (closeButton.title !== title) {
+        closeButton.title = title;
+        closeButton.setAttribute('aria-label', `${title} editor`);
+        closeButton.innerHTML = changed && !removing ? COPIED_ICON : CLOSE_ICON;
+      }
+    }
     const submit = get('.save');
     submit.disabled = phase !== 'idle' || activeState.readOnly || activeState.activeBook !== book || !(changed || untouched());
-    const label = phase === 'saving' ? 'Saving…' : phase === 'saved' ? 'Saved' : 'Save';
+    const label = phase === 'saving' ? 'Saving…' : phase === 'saved' ? 'Saved' : removing ? 'Remove' : 'Save';
+    submit.title = removing ? 'Remove all tags and descriptions' : 'Save (Enter)';
     if (submit.textContent !== label) submit.textContent = label;
   }
   const cancelDrag = reorderTags(get('.lines'), (from, to) => {
@@ -442,18 +476,18 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   // "+" opens the new line; pressed again with a tag in it, that tag becomes a
   // line of its own and a new blank opens under it.
   get('.discard').onclick = () => finish();
-  get('.add').onclick = () => {
-    if (phase !== 'idle') return;
-    if (all().includes(fresh) && fresh.tag.trim()) { lines.push(fresh); fresh = blank(); }
+  get('.add').onclick = addTag;
+  function addTag() {
+    if (get('.add').hidden || get('.add').disabled) return;
+    if (fresh.tag.trim()) { lines.push(fresh); fresh = blank('', fresh.scope); }
     adding = true;
     renderLines(lines.length);
     rowOf(fresh)?.classList.add('arriving');
-  };
+  }
   function renderLines(focusAt = 0) {
     cancelDrag();
     closeMenu();
     const items = all();
-    get('.lines').classList.toggle('ranked', lines.length > 1);
     get('.lines').replaceChildren(...items.map((item, index) => {
       const row = element('div', undefined, { class: item === fresh ? 'row fresh' : 'row' });
       // A tag is one line of text, but a long one wraps so the whole name is
@@ -475,9 +509,8 @@ export function createEditor(container, { address, scope: opened = 'global', sta
       };
       // Order is priority: within one network, the first is the one a page
       // shows. A row is dragged by its handle, or moved with Alt and an arrow.
-      input.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
       if (item !== fresh && lines.length > 1) {
-        const grip = element('span', undefined, { class: 'grip', title: 'Drag to reorder or press Alt + ↑ / ↓ in the field', 'aria-hidden': 'true' });
+        const grip = element('span', undefined, { class: 'grip', title: 'Reorder on this network · Drag or press Alt + ↑ / ↓', 'aria-hidden': 'true' });
         grip.innerHTML = GRIP_ICON;
         row.prepend(grip);
       }
@@ -495,7 +528,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
         const remove = element('button', undefined, { type: 'button', class: 'quiet remove' });
         // A line never saved has nothing to keep: removing it is immediate.
         remove.onclick = () => {
-          if (!item.saved) { lines.splice(lines.indexOf(item), 1); renderLines(null); return; }
+          if (!item.saved && !item.removed) { lines.splice(lines.indexOf(item), 1); renderLines(Math.max(0, index - 1)); return; }
           item.removed = !item.removed; showLine(item, row); updateControls();
         };
         row.append(remove);
@@ -662,20 +695,25 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   panel.addEventListener('keydown', event => {
     if (event.isComposing) return;
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(); }
-    // Enter saves every line with something to save, from a tag or from the
-    // control that just marked one for removal; with nothing waiting, it closes.
-    if (event.isTrusted && event.key === 'Enter' && event.target.matches('.row textarea, .removed .remove')) {
+    // Enter saves from a tag field. On buttons, keep native activation,
+    // especially when the action under the keyboard is Undo.
+    if (event.isTrusted && event.key === 'Enter' && event.target.matches('.row textarea')) {
       event.preventDefault(); event.stopPropagation();
+      if (event.shiftKey) {
+        addTag();
+        return;
+      }
       const waiting = all().filter(pending);
       // After "+", Enter keeps adding; naming a new address is usually one tag.
-      const more = adding && event.target.closest('.row.fresh') && fresh.tag.trim() ? fresh.scope : false;
+      const more = !event.ctrlKey && !event.metaKey && adding && event.target.closest('.row.fresh') && fresh.tag.trim() ? fresh.scope : false;
       if (waiting.length || descriptionDirty()) commit(waiting, { next: more });
       else finish();
     }
   });
   if (modal) panel.showModal();
   guard();
-  renderLines();
+  const matched = lines.findIndex(item => item.scope === opened && item.tag === focusTag);
+  renderLines(needsLine() ? lines.length : Math.max(0, matched));
   return {
     focus, updateVisibility,
     // Saved and showing its tick: about to close, so opening its tag again
@@ -697,6 +735,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     // happen. A draft with typing in it is never overwritten.
     updateState(next) {
       activeState = next;
+      if (next.activeBook !== book) { guard(); return; }
       for (const [scope, mine] of seen) {
         const held = findRecord(next.records, address, scope);
         if (mine.ours && held && matchesDraft(held, mine)) seen.set(scope, { tags: held.tags, version: held.version || null, description: held.description || '' });

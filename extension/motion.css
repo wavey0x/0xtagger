@@ -12,7 +12,7 @@
 button.confirmed:disabled { opacity: 1; }
 
 @media (prefers-reduced-motion: no-preference) {
-  :where(button, summary, .current-book, .lookup-row, .row, .record, .book-option, .lookup-field, .segments span) {
+  :where(button, summary, .current-book, .lookup-row, .row, .record, .book-option, .search-field, .segments span) {
     transition: background-color var(--0xtagger-touch), color var(--0xtagger-touch),
       border-color var(--0xtagger-touch), box-shadow var(--0xtagger-touch);
   }
@@ -56,7 +56,7 @@ button.confirmed:disabled { opacity: 1; }
   }
   #home.returning, #lookup-result[data-step="back"] { --0xtagger-direction: -6px; }
   #lookup-result[data-step="detail"] { --0xtagger-direction: 6px; }
-  .lookup-error:not(:empty), .setup-note[open] p, .add-chain:not([hidden]) {
+  .lookup-error:not(:empty), .setup-note[open] p, .scope-picker input:not([hidden]) {
     animation: tagger-reveal var(--0xtagger-touch);
   }
 

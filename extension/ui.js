@@ -1,7 +1,9 @@
-import { applyChange, hostPermission, parseConnectLink } from './shared.js';
-import { CLOSE_ICON, COPIED_ICON, DEVICE_ICON, PENCIL_ICON, SERVER_ICON } from './icons.js';
+import { applyChange, hostPermission, normalizeScope, parseAddress, parseConnectLink } from './shared.js';
+import { quickNetworks, scopeOf } from './networks.js';
+import { CHEVRON_ICON, CLOSE_ICON, COPIED_ICON, DEVICE_ICON, PENCIL_ICON, PLUS_ICON, SERVER_ICON, networkMark } from './icons.js';
 
 export const emptyState = { books: [], activeBook: null, bookName: '', bookKind: 'device', cameFrom: null, records: [], stateRevision: -1, syncedAt: null, error: null };
+export const shortAddress = display => `${display.slice(0, 8)}…${display.slice(-6)}`;
 export const $ = selector => document.querySelector(selector);
 export async function rpc(message) {
   const response = await chrome.runtime.sendMessage(message);
@@ -22,6 +24,120 @@ export function watchBook(held, render) {
     if (next) render(next);
     else rpc({ type: 'State' }).then(result => render(result.state)).catch(() => {});
   });
+}
+
+// Shared by manual entry, import review and the popup. Unknown chain IDs
+// stay strings all the way through, including IDs beyond Number precision.
+export function networkPicker(container, label, changed = () => {}) {
+  container.classList.add('scope-picker');
+  const select = document.createElement('select');
+  select.setAttribute('aria-label', label);
+  select.append(new Option('All networks', 'global'));
+  for (const network of quickNetworks) select.append(new Option(network.name, scopeOf(network)));
+  select.append(new Option('Other chain…', 'custom'));
+  const field = document.createElement('input');
+  field.inputMode = 'numeric';
+  field.autocomplete = 'off';
+  field.placeholder = 'Chain ID';
+  field.setAttribute('aria-label', 'Chain ID');
+  const wrap = document.createElement('div');
+  wrap.className = 'select-wrap';
+  wrap.innerHTML = '<span class="chain-icon"></span>' + CHEVRON_ICON;
+  wrap.append(select);
+  container.replaceChildren(wrap, field);
+  const draw = () => {
+    field.hidden = select.value !== 'custom';
+    wrap.firstChild.innerHTML = networkMark(select.value);
+    field.removeAttribute('aria-invalid');
+  };
+  draw();
+  select.onchange = () => {
+    draw();
+    if (!field.hidden) field.focus();
+    changed();
+  };
+  field.oninput = () => { field.removeAttribute('aria-invalid'); changed(); };
+  return {
+    read() {
+      if (select.value !== 'custom') return select.value;
+      try { return normalizeScope(`eip155:${field.value.trim()}`); }
+      catch {
+        field.setAttribute('aria-invalid', 'true');
+        throw new Error('Choose a known network or enter a positive chain ID (up to 20 digits).');
+      }
+    },
+    reset() { select.value = 'global'; field.value = ''; draw(); },
+  };
+}
+
+// Show the action the highlighted result will take. The native buttons
+// remain the accessible controls (and work without these shortcuts).
+export function resultHints(action, copy = true) {
+  const hints = document.createElement('span');
+  hints.className = 'key-hints';
+  hints.setAttribute('aria-hidden', 'true');
+  const add = (label, key) => {
+    const cap = document.createElement('kbd');
+    cap.textContent = key;
+    hints.append(label, cap);
+  };
+  if (action) add(action, '↵');
+  if (copy) add('Copy', /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ C' : 'Ctrl C');
+  return hints;
+}
+
+// Rows keep ordinary button semantics and Tab order. Arrow keys walk the
+// primary actions. Never replace a native copy of selected text.
+export function resultKeys(input, list, { row, primary, copy, fallback }) {
+  const handle = event => {
+    if (event.defaultPrevented || event.isComposing || event.altKey) return;
+    const searching = event.target === input;
+    const current = event.target.closest(row);
+    if (!searching && !current) return;
+    // Keep refining a search after arrowing through the matches. Moving focus
+    // during keydown leaves insertion, deletion and undo to the native field.
+    if (!searching && event.target.matches(primary) && !event.ctrlKey && !event.metaKey) {
+      if (event.key === '/') {
+        event.preventDefault();
+        input.focus(); input.select();
+        return;
+      }
+      if (event.key === 'Backspace' || (event.key.length === 1 && event.key !== ' ')) {
+        input.focus();
+        if (event.key !== 'Backspace' && parseAddress(input.value.trim())) input.select();
+        return;
+      }
+    }
+    if (event.shiftKey) return;
+    if (event.ctrlKey || event.metaKey) {
+      if (event.key.toLowerCase() !== 'c' || !getSelection().isCollapsed ||
+          searching && (input.selectionStart !== input.selectionEnd || !input.value.trim())) return;
+      const button = copy(current || list.querySelector(row));
+      if (button) { event.preventDefault(); button.click(); }
+      return;
+    }
+    if (searching && event.key === 'Enter') {
+      event.preventDefault();
+      if (input.value.trim()) (list.querySelector(primary) || fallback?.())?.click();
+    } else if (!searching && event.key === 'Escape') {
+      event.preventDefault();
+      input.focus();
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      const items = [...list.querySelectorAll(primary)];
+      const index = searching ? -1 : items.findIndex(button => current.contains(button));
+      const next = event.key === 'ArrowDown' ? index + 1 : index - 1;
+      if (searching && next < 0 || !items.length) return;
+      event.preventDefault();
+      if (next < 0) input.focus();
+      else items[next]?.focus();
+    }
+  };
+  input.addEventListener('focus', () => {
+    // Enter now acts on the first result, even after scrolling a long list.
+    if (input.value.trim()) list.querySelector(primary)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
+  input.addEventListener('keydown', handle);
+  list.addEventListener('keydown', handle);
 }
 
 // Every control that carries one already has its own accessible name, so this
@@ -119,9 +235,10 @@ export function dismissDialog(dialog, close) {
 // One control for the book in use, and the list of books it opens. A book is
 // renamed in its own row, so a name has nowhere else to be changed. Editing is
 // a local swap of that row: the list is rebuilt only once the edit is over.
-export function bookPicker({ choose, create, connect, rename }) {
+export function bookPicker({ connect, remove, tell }) {
   const trigger = $('#location');
   const menu = $('#location-menu');
+  const removeButton = $('#remove-book');
   const footer = trigger.closest('.book-line');
   let latest = emptyState;
   let editing = null;
@@ -189,13 +306,16 @@ export function bookPicker({ choose, create, connect, rename }) {
       // brings it finds the note still waiting.
       if (creating) return;
       creating = true;
-      create().then(book => {
+      rpc({ type: 'AddBook', name: '', storage: { kind: 'device' } }).then(({ book }) => {
+        tell('');
         if (menu.matches(':popover-open')) { naming = book; draw(); }
-      }).catch(() => {}).finally(() => { creating = false; });
+      }).catch(tell).finally(() => { creating = false; });
       return;
     }
     menu.hidePopover();
-    if (option.dataset.book) choose(option.dataset.book); else connect();
+    if (option.dataset.book) rpc({ type: 'Use', book: option.dataset.book }).then(() => tell('')).catch(tell);
+    else if (option.id === 'remove-book') remove();
+    else connect();
   });
 
   function position() {
@@ -242,7 +362,10 @@ export function bookPicker({ choose, create, connect, rename }) {
     if (field.readOnly) return;
     field.readOnly = true;
     try {
-      if (name && name !== item.name) await rename(item.id, name);
+      if (name && name !== item.name) {
+        await rpc({ type: 'RenameBook', book: item.id, name });
+        tell('');
+      }
     } catch (error) {
       if (!field.isConnected) return;
       field.readOnly = false;
@@ -318,6 +441,8 @@ export function bookPicker({ choose, create, connect, rename }) {
     return row;
   }
   function draw() {
+    const icon = trigger.querySelector('.kept');
+    if (icon) icon.innerHTML = latest.bookKind === 'server' ? SERVER_ICON : DEVICE_ICON;
     trigger.querySelector('span').textContent = latest.bookName || 'Address book';
     trigger.setAttribute('aria-label', `Address book: ${latest.bookName}`);
     trigger.dataset.tip = latest.bookName;
@@ -331,9 +456,11 @@ export function bookPicker({ choose, create, connect, rename }) {
       button.className = 'new-book';
       button.dataset[what] = 'yes';
       button.setAttribute('role', 'menuitem');
-      button.textContent = label;
+      button.innerHTML = what === 'make' ? PLUS_ICON : SERVER_ICON;
+      button.append(label);
       return button;
     });
+    if (remove && latest.books.length > 1) actions.push(removeButton);
     menu.replaceChildren(...latest.books.map(optionRow), ...actions);
     makeRoom();
     if (focused) {

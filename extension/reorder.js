@@ -4,6 +4,10 @@
 export function reorderTags(list, move) {
   const scroller = list.parentElement;
   const rows = () => [...list.querySelectorAll('.row:not(.fresh)')];
+  // A network change can leave unrelated lines between two names. Skip
+  // those lines, and any marked for removal, when choosing a destination.
+  const positions = (fields, row) => fields.flatMap((field, index) =>
+    field.dataset.scope === row.dataset.scope && !field.classList.contains('removed') ? [index] : []);
   const motion = matchMedia('(prefers-reduced-motion: no-preference)');
   let drag;
 
@@ -28,21 +32,24 @@ export function reorderTags(list, move) {
   }
 
   function preview(time = performance.now()) {
-    const { fields, boxes, from, start, y, scroll, bounds, gap } = drag;
+    const { fields, boxes, from, places, start, y, scroll, bounds, gap } = drag;
     // Continue scrolling only while held near an edge of a longer list.
     const elapsed = Math.max(0, Math.min(32, time - drag.last));
     drag.last = time;
     const edge = Math.min(24, bounds.height / 3);
     const speed = Math.min(1, Math.max(-1, (Math.max(0, y - bounds.bottom + edge) - Math.max(0, bounds.top + edge - y)) / edge));
-    if (speed && (speed < 0 ? scroller.scrollTop > 0 : scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight)) {
+    const first = boxes[places[0]], last = boxes[places.at(-1)];
+    const delta = scroller.scrollTop - scroll;
+    if (speed && (speed < 0 ? first.top - delta < bounds.top : last.bottom - delta > bounds.bottom)) {
       scroller.scrollTop += speed * elapsed * .75;
       if (!drag.frame) drag.frame = requestAnimationFrame(now => { drag.frame = null; preview(now); });
     }
     const held = boxes[from];
-    const dy = Math.min(boxes.at(-1).bottom - held.bottom, Math.max(boxes[0].top - held.top, y - start + scroller.scrollTop - scroll));
-    let to = from;
-    while (to > 0 && held.top + dy < boxes[to - 1].middle) to--;
-    while (to + 1 < boxes.length && held.bottom + dy > boxes[to + 1].middle) to++;
+    const dy = Math.min(last.bottom - held.bottom, Math.max(first.top - held.top, y - start + scroller.scrollTop - scroll));
+    let index = places.indexOf(from);
+    while (index > 0 && held.top + dy < boxes[places[index - 1]].middle) index--;
+    while (index + 1 < places.length && held.bottom + dy > boxes[places[index + 1]].middle) index++;
+    const to = places[index];
     fields[from].style.translate = `0 ${dy}px`;
     if (drag.to === to) return;
     drag.to = to;
@@ -75,12 +82,14 @@ export function reorderTags(list, move) {
     field.focus({ preventScroll: true });
     const fields = rows();
     const from = fields.indexOf(row);
+    const places = positions(fields, row);
+    if (places.length < 2) return;
     for (const node of fields) node.classList.remove('settling');
     const boxes = fields.map(node => {
       const { top, bottom, height } = node.getBoundingClientRect();
       return { top, bottom, height, middle: top + height / 2 };
     });
-    drag = { fields, boxes, from, to: from, start: event.clientY, y: event.clientY, last: performance.now(),
+    drag = { fields, boxes, places, from, to: from, start: event.clientY, y: event.clientY, last: performance.now(),
       id: event.pointerId, gap: boxes[1].top - boxes[0].bottom,
       scroll: scroller.scrollTop, bounds: scroller.getBoundingClientRect() };
     list.setPointerCapture(drag.id);
@@ -108,10 +117,14 @@ export function reorderTags(list, move) {
     }
     const step = event.altKey && { ArrowUp: -1, ArrowDown: 1 }[event.key];
     if (!step || !event.target.matches('textarea:enabled')) return;
-    const from = rows().indexOf(event.target.closest('.row'));
+    const fields = rows();
+    const row = event.target.closest('.row');
+    const from = fields.indexOf(row);
     if (from < 0) return;
     event.preventDefault();
-    apply(from, from + step);
+    const places = positions(fields, row);
+    const to = places[places.indexOf(from) + step];
+    if (to !== undefined) apply(from, to);
   });
   return () => end();
 }

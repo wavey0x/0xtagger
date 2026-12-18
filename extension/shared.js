@@ -128,19 +128,51 @@ const SOURCE_NAMES = {
 // A kind this build has no name for is shown as it is written.
 export const sourceName = source => SOURCE_NAMES[source] || source || '';
 
-// The full book can search its metadata columns too. The popup searches names
-// and addresses only, so every match is visible in its compact results.
+// A lookup should lead to the same name in either view. Cache lowercase
+// names for the lifetime of each immutable record, including its aliases.
+const names = new WeakMap();
+function namesOf(record) {
+  let tags = names.get(record);
+  if (!tags) {
+    tags = record.tags.map(tag => tag.toLocaleLowerCase());
+    names.set(record, tags);
+  }
+  return tags;
+}
+export function matchName(record, query, tags = namesOf(record)) {
+  const address = record.address;
+  let rank = address.startsWith(query) ? 2 : address.includes(query) ? 4 : 5;
+  let name = record.tags[0];
+  for (let i = 0; i < tags.length; i++) {
+    const tag = tags[i];
+    const score = tag === query ? 0 : tag.startsWith(query) ? 1 : tag.includes(query) ? 3 : 5;
+    if (score < rank) { rank = score; name = record.tags[i]; }
+    if (!rank) break;
+  }
+  return rank < 5 ? { record, rank, name } : null;
+}
+
+// Only the full book shows and searches network and source columns.
 export function searchEntries(records) {
   return records.map(record => ({
-    record,
-    text: [record.address, ...record.tags, scopeName(record.scope), sourceName(record.source)]
-      .join('\n').toLocaleLowerCase(),
+    record, names: namesOf(record),
+    metadata: [scopeName(record.scope), sourceName(record.source)].join('\n').toLocaleLowerCase(),
   }));
 }
 
 export function filterEntries(entries, value) {
   const query = value.trim().toLocaleLowerCase();
-  return entries.filter(entry => entry.text.includes(query));
+  if (!query) return entries;
+  // A pasted address identifies a wallet, even if someone used that same
+  // string as a tag for a different wallet.
+  if (parseAddress(query)) return entries.filter(({ record }) => record.address === query);
+  const groups = [[], [], [], [], [], []];
+  for (const entry of entries) {
+    const hit = matchName(entry.record, query, entry.names);
+    if (hit) groups[hit.rank].push(entry);
+    else if (entry.metadata.includes(query)) groups[5].push(entry);
+  }
+  return groups.flat();
 }
 
 // Records carry a source only when they have one, so a record composed by hand

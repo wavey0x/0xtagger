@@ -18,8 +18,8 @@ button:focus-visible,summary:focus-visible { outline: 2px solid var(--0xtagger-a
 }
 :host([data-dark]) .editor { color-scheme: dark; }
 section.editor, dialog.editor[open] { display: flex; }
-dialog.editor { width: 424px; padding: 14px; }
-dialog.editor::backdrop { background: var(--0xtagger-backdrop); }
+dialog.editor { width: 456px; max-width: calc(100% - 24px); padding: 18px; }
+dialog.editor::backdrop { background: var(--0xtagger-backdrop); backdrop-filter: blur(3px); }
 header { display: flex; align-items: center; gap: 4px; min-height: 27px; margin: 0 -2px 8px 2px; }
 .brand { display: flex; flex: none; margin-right: 3px; }
 .brand svg { display: block; width: 19px; height: 19px; }
@@ -46,7 +46,7 @@ code.whole .fold + span::before { content: none; }
 .row textarea {
   grid-area: 1 / 2; min-width: 0; width: 100%; margin: 0; color: var(--0xtagger-ink);
   background: transparent; border: 0; padding: 3px 0; font-size: 14px; line-height: 20px;
-  font-weight: 460; field-sizing: content; resize: none; overflow: hidden; overflow-wrap: anywhere;
+  font-weight: 490; field-sizing: content; resize: none; overflow: hidden; overflow-wrap: anywhere;
 }
 .row:first-child:not(.fresh) textarea { font-weight: 625; }
 .row textarea::placeholder { color: var(--0xtagger-muted); font-weight: 480; }
@@ -75,20 +75,20 @@ code.whole .fold + span::before { content: none; }
 .network[aria-expanded="true"] > svg { transform: rotate(180deg); }
 .network-mark { display: flex; flex: none; }
 .network .symbol { max-width: 7ch; overflow: hidden; text-overflow: ellipsis; }
-section.editor .network.everywhere .symbol { display: none; }
+section.editor:not(.popup) .network.everywhere .symbol { display: none; }
 .save-scope { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .network-mark svg,.networks [role="option"] > svg:first-child { display: block; width: 14px; height: 14px; color: var(--0xtagger-muted); }
 .dot { display: block; flex: none; width: 9px; height: 9px; margin: 2px; border-radius: 50%; background: var(--0xtagger-muted); }
-.networks { position: fixed; inset: auto; margin: 0; width: min(210px, calc(100vw - 16px)); max-height: min(328px, calc(100dvh - 16px)); overflow: hidden auto; overscroll-behavior: contain; padding: 4px; color: var(--0xtagger-ink); background: var(--0xtagger-panel); border: 1px solid var(--0xtagger-line); border-radius: 10px; box-shadow: var(--0xtagger-shadow); font: 12.5px/1.2 system-ui, sans-serif; }
+.networks { position: fixed; inset: auto; margin: 0; width: min(228px, calc(100vw - 16px)); max-height: min(328px, calc(100dvh - 16px)); overflow: hidden auto; overscroll-behavior: contain; padding: 4px; color: var(--0xtagger-ink); background: var(--0xtagger-panel); border: 1px solid var(--0xtagger-line); border-radius: 10px; box-shadow: var(--0xtagger-shadow); font: 12.5px/1.2 system-ui, sans-serif; }
 .networks:popover-open, .popup .networks { display: grid; grid-auto-rows: max-content; }
 .popup .networks { position: static; width: 100%; max-height: none; overflow: visible; box-shadow: none; }
 
-.networks [role="option"] { display: flex; align-items: center; gap: 8px; min-width: 0; height: 31px; padding: 0 8px; color: inherit; background: transparent; font-weight: 500; text-align: left; white-space: nowrap; }
+.networks [role="option"] { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 31px; padding: 6px 8px; color: inherit; background: transparent; font-weight: 500; text-align: left; white-space: nowrap; }
 .networks [role="option"]:first-child { margin-bottom: 4px; }
 .networks [role="option"]:is(:hover,:focus-visible) { background: var(--0xtagger-soft); outline: none; }
 .networks [aria-selected="true"] { background: var(--0xtagger-accent-soft); color: var(--0xtagger-accent); font-weight: 650; }
 .networks [role="option"]:focus-visible { outline: 2px solid var(--0xtagger-accent); outline-offset: -2px; }
-.networks .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.networks .name { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .networks .own { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--0xtagger-accent); }
 .networks .symbol { color: var(--0xtagger-muted); font: 600 10px ui-monospace, monospace; }
 /* Save feedback takes the remove control's place without moving the text. */
@@ -110,33 +110,60 @@ section.editor .network.everywhere .symbol { display: none; }
 .save:disabled { color: var(--0xtagger-muted); background: var(--0xtagger-soft); opacity: 1; }
 .editor[data-phase="saved"] .save { color: white; }
 .extras:empty { display: none; }
-.extras:has(> *) { display: flex; align-items: baseline; gap: 4px; margin-top: 10px; flex-wrap: wrap; }
-.clear { color: var(--0xtagger-muted); font-size: 12px; padding: 5px 6px; margin-left: auto; }
+.extras:has(> *) { position: relative; margin-top: 12px; }
+.extras:has(.clear) summary { max-width: calc(100% - 128px); }
+.clear { position: absolute; top: 0; right: 0; display: flex; align-items: center; gap: 5px; padding: 0 6px; height: 30px; font-size: 12px; font-weight: 550; }
+.clear svg { width: 14px; height: 14px; }
 .clear:enabled:hover { color: var(--0xtagger-error); }
-.description { flex: 1; min-width: 0; font-size: 12px; }
-.description[open] { flex-basis: 100%; }
-.description summary { width: fit-content; cursor: pointer; color: var(--0xtagger-muted); font-weight: 600; }
+.description { min-width: 0; font-size: 12px; }
+.removing .save:enabled { background: var(--0xtagger-error); color: var(--0xtagger-panel); }
+.removing .description textarea { text-decoration: line-through; text-decoration-color: var(--0xtagger-error); color: var(--0xtagger-muted); }
+.description summary { overflow-wrap: anywhere; width: fit-content; cursor: pointer; padding-block: 6px; color: var(--0xtagger-muted); font-weight: 600; }
 .description summary:hover { color: var(--0xtagger-ink); }
-.description textarea { display: block; width: 100%; min-height: calc(2lh + 16px); max-height: calc(10lh + 16px); margin-top: 6px; padding: 7px 9px; color: var(--0xtagger-ink); background: var(--0xtagger-soft); border: 1px solid transparent; border-radius: 8px; font: 13px/19px system-ui, sans-serif; field-sizing: content; resize: none; }
+.description textarea { display: block; width: 100%; min-height: calc(2lh + 16px); max-height: calc(10lh + 16px); margin: 4px 0; padding: 9px 11px; color: var(--0xtagger-ink); background: var(--0xtagger-soft); border: 1px solid transparent; border-radius: 8px; font: 13px/19px system-ui, sans-serif; field-sizing: content; resize: none; }
 .notice { font-size: 12px; margin: 8px 0 0; overflow-wrap: anywhere; color: var(--0xtagger-warning); }
 .notice:empty { display: none; }
 .conflict { flex: none; max-height: 32vh; overflow: auto; overflow-wrap: anywhere; margin-top: 8px; padding: 9px; border-radius: 8px; background: var(--0xtagger-soft); font-size: 12px; }
 .conflict p { margin: 0 0 5px; }
 .conflict button { padding: 5px; font-size: 12px; color: var(--0xtagger-accent); }
 .conflict button + button { margin-left: 8px; }
-.editor.popup { width: 100%; max-width: 100%; max-height: 590px; padding: 14px; border: 0; border-radius: 0; box-shadow: none; }
-.popup header { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 7px; margin-bottom: 10px; }
-.popup .source { grid-area: 1 / 2; border: 0; margin: 0; padding: 0; color: var(--0xtagger-ink); font-size: 13.5px; font-weight: 700; }
-.popup .close { grid-area: 1 / 3; }
-.popup code { grid-area: 2 / 1 / 3 / 3; color: var(--0xtagger-muted); }
-.popup .copy { grid-area: 2 / 3; }
-.popup .foot { margin-top: 12px; }
+/* In the popup and book there is room to verify every digit. The website
+   editor keeps a single compact header beside the address on the page. */
+.editor.popup { width: 100%; max-width: 100%; max-height: 590px; padding: 14px 16px 16px; border: 0; border-radius: 0; box-shadow: none; }
+:is(.popup,dialog).editor header { display: grid; grid-template-columns: 30px minmax(0,1fr) 30px; gap: 8px 10px; flex: none; margin: 0 0 14px; }
+.wallet-mark { width: 30px; height: 30px; }
+:is(.popup,dialog).editor .source { grid-area: 1 / 2; border: 0; margin: 0; padding: 0; color: var(--0xtagger-ink); font-size: 15px; line-height: 1.4; font-weight: 670; letter-spacing: -.015em; white-space: normal; overflow-wrap: anywhere; }
+.source small { display: block; color: var(--0xtagger-muted); font-size: 12px; font-weight: 450; letter-spacing: 0; }
+:is(.popup,dialog).editor .close { grid-area: 1 / 3; }
+:is(.popup,dialog).editor code { grid-area: 2 / 1 / 3 / 3; color: var(--0xtagger-ink); user-select: all; }
+:is(.popup,dialog).editor .copy { grid-area: 2 / 3; }
+:is(.popup,dialog).editor :is(.copy,.close) { width: 30px; height: 30px; }
+:is(.popup,dialog).editor :is(.copy,.close) svg { width: 16px; height: 16px; }
+:is(.popup,dialog).editor .lines { gap: 8px; }
+:is(.popup,dialog).editor .row { min-height: 40px; padding: 5px 6px; border-color: var(--0xtagger-line); }
+:is(.popup,dialog).editor .row:has(textarea:focus),.description textarea:focus { border-color: var(--0xtagger-accent); box-shadow: 0 0 0 3px var(--0xtagger-accent-soft); }
+:is(.popup,dialog).editor .row.fresh { grid-template-columns: 0 minmax(0, 1fr) auto; }
+:is(.popup,dialog).editor .row.fresh .network { grid-column: 3; }
+:is(.popup,dialog).editor .row.fresh.saved .network { padding-right: 24px; }
+:is(.popup,dialog).editor .row.fresh .mark { grid-column: 3; justify-self: end; }
+:is(.popup,dialog).editor .fields { padding: 3px; margin: -3px; }
+:is(.popup,dialog).editor .foot { margin-top: 16px; }
+:is(.popup,dialog).editor .foot button { min-height: 35px; font-size: 13px; }
+:is(.popup,dialog).editor .save { min-width: 76px; }
+.editor:not(.removing) .save:enabled:hover { background: color-mix(in srgb, var(--0xtagger-accent-fill), white 9%); }
+@media (pointer: coarse) {
+  dialog.editor textarea { font-size: 16px; line-height: 22px; }
+  dialog.editor .network,dialog.editor .remove { height: 32px; }
+  dialog.editor .networks [role=option] { min-height: 38px; }
+  dialog.editor .row { grid-template-columns: 0 minmax(0, 1fr) auto 32px; }
+  dialog.editor .ranked .row { grid-template-columns: 22px minmax(0, 1fr) auto 32px; }
+}
 @media (max-width: 310px) {
   .editor { padding: 7px; }
   .foot { gap: 2px; }
   .foot button { padding-inline: 6px; }
   .network .symbol { display: none; }
-  .source:not(.popup .source) { font-size: 0; border: 0; padding: 0; }
+  section:not(.popup) .source { font-size: 0; border: 0; padding: 0; }
 }
 
 /* Fixed hit area. Focus and hover stay inside the native line. */

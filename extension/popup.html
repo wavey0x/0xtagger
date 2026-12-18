@@ -10,11 +10,10 @@
         <button id="appearance" class="quiet" disabled><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2 5h3m3 0h6M2 11h6m3 0h3"/><circle cx="6.5" cy="5" r="1.5"/><circle cx="9.5" cy="11" r="1.5"/></svg>Appearance</button>
       </header>
       <section class="finder" aria-label="Find or add an address">
-        <div class="lookup-field">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="5"/><path d="m11 11 3 3"/></svg>
-          <textarea id="lookup" rows="1" aria-multiline="false" aria-label="Search tags or paste 0x address" placeholder="Search tags or paste 0x address" autocomplete="off" spellcheck="false" data-bwignore="true"></textarea>
+        <div class="search-field">
+          <textarea id="lookup" rows="1" aria-multiline="false" aria-label="Search tags or paste 0x address" placeholder="Search tags or paste an address" autocomplete="off" spellcheck="false" data-bwignore="true"></textarea>
           <button id="lookup-copy" type="button" class="quiet icon" aria-label="Copy address" hidden></button>
-          <button id="lookup-clear" type="button" class="quiet icon" aria-label="Clear search" hidden>×</button>
+          <button id="lookup-clear" type="button" class="quiet icon" aria-label="Clear search" hidden></button>
         </div>
         <p id="lookup-status" class="sr-only" role="status"></p>
         <div id="lookup-result"></div>
@@ -30,7 +29,6 @@
       <div id="adapter-warning" hidden><p>Save any open drafts before reloading 0xtagger. Then refresh this tab.</p><button id="reload" class="quiet">Reload 0xtagger</button></div>
       <footer class="book-line">
         <div class="current-book">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M6.3 2.7h5.9a1.5 1.5 0 0 1 1.5 1.5v7.6a1.5 1.5 0 0 1-1.5 1.5H6.3Z"/><path d="M3.4 5.3h2.9M3.4 8h2.9M3.4 10.7h2.9"/></svg>
           <button id="location" aria-label="Address book" aria-describedby="sync" aria-haspopup="menu" aria-expanded="false" popovertarget="location-menu" disabled><span>Address book</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
           <span id="sync" class="muted" role="status"></span>
         </div>

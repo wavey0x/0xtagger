@@ -63,7 +63,7 @@ test('hosted book: one server, scoped edits, stale writes and file round trip wi
 
     await page.getByRole('button', { name: '+ Add address', exact: true }).click();
     await page.locator('#manual-address').fill(added);
-    await page.locator('#network').fill('10');
+    await page.getByRole('combobox', { name: 'Network', exact: true }).selectOption('eip155:10');
     await page.getByRole('button', { name: 'Add tags', exact: true }).click();
     await page.getByRole('textbox', { name: 'Tag 1', exact: true }).fill('New Optimism tag');
     await page.getByRole('textbox', { name: 'Tag 1', exact: true }).press('Enter');
@@ -90,6 +90,9 @@ test('hosted book: one server, scoped edits, stale writes and file round trip wi
       if (!req.url().startsWith(base + '/tags')) expect(req.headers().authorization).toBeUndefined();
     }
     expect(page.url()).toBe(base + '/');
+    await page.getByRole('button', { name: 'Lock address book' }).click();
+    await expect(page.getByLabel('Book key')).toHaveValue('');
+    await expect(page.locator('main')).toBeHidden();
     expect(errors).toEqual([]);
   } finally { await api.dispose(); }
 });
@@ -253,7 +256,7 @@ test('hosted descriptions use the selected scope and existing save, conflict and
     await description.fill('My draft');
     const held = await read();
     expect((await api.put(recordPath, { data: { tags: held.tags, version: held.version, description: 'Saved elsewhere' } })).ok()).toBe(true);
-    await page.getByRole('button', { name: 'Close editor', exact: true }).click();
+    await page.getByRole('button', { name: 'Save and close editor', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Keep mine', exact: true })).toBeVisible();
     expect((await read()).description).toBe('Saved elsewhere');
     await page.getByRole('button', { name: 'Keep mine', exact: true }).click();
@@ -285,7 +288,7 @@ test('hosted descriptions use the selected scope and existing save, conflict and
     const created = '0x' + '79'.repeat(20);
     await page.getByRole('button', { name: '+ Add address', exact: true }).click();
     await page.locator('#manual-address').fill(created);
-    await page.locator('#network').fill('10');
+    await page.getByRole('combobox', { name: 'Network', exact: true }).selectOption('eip155:10');
     await page.getByRole('button', { name: 'Add tags', exact: true }).click();
     await page.getByRole('textbox', { name: 'Tag 1', exact: true }).fill('New investigated wallet');
     await page.getByText('Add description · Optimism', { exact: true }).click();
@@ -295,5 +298,60 @@ test('hosted descriptions use the selected scope and existing save, conflict and
     const newRecord = (await (await api.get(base + '/tags')).json()).records.find(record => record.address === created);
     expect(newRecord).toMatchObject({ scope: 'eip155:10', tags: ['New investigated wallet'], description: 'Observed funding role' });
     expect(errors).toEqual([]);
+  } finally { await api.dispose(); }
+});
+
+test('search and manual entry preserve the wallet, chosen chain and existing names', async ({ page }) => {
+  const api = await request.newContext({ extraHTTPHeaders: key });
+  const wallet = '0x' + 'c4'.repeat(20);
+  const fresh = '0x' + 'c5'.repeat(20);
+  try {
+    for (const [scope, at] of [['eip155:1', wallet], ['eip155:8453', '0x' + 'c3'.repeat(20)]]) {
+      const seeded = await api.put(`${base}/tags/${scope}/${at}`, { data: { tags: ['Operations'], version: null } });
+      expect(seeded.ok()).toBeTruthy();
+    }
+    await unlock(page);
+    const search = page.getByRole('searchbox');
+    await page.locator('#filter').click();
+    await page.locator('#by-network').selectOption('eip155:8453');
+    await search.fill(wallet);
+    await expect(page.locator('#quick-add')).toBeHidden();
+    await page.locator('#add-address').click();
+    await expect(page.locator('#manual-address')).toHaveValue(new RegExp(`^${wallet}$`, 'i'));
+    await page.getByRole('combobox', { name: 'Network', exact: true }).selectOption('eip155:8453');
+    await page.getByRole('button', { name: 'Add tags', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: 'Tag 2' })).toBeFocused();
+    await page.keyboard.type('Base operations');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('#results .record')).toHaveText('Base operations');
+
+    await search.fill(fresh);
+    await search.press('Enter');
+    await page.getByRole('textbox', { name: 'Tag 1' }).press('Escape');
+    await expect(page.locator('#by-network')).toHaveValue('eip155:8453');
+    await page.locator('#quick-network select').selectOption('custom');
+    await page.locator('#quick-network input').fill('42170');
+    await page.locator('#quick-network input').press('Enter');
+    await page.getByRole('textbox', { name: 'Tag 1' }).fill('Team');
+    await page.keyboard.press('Shift+Enter');
+    await page.keyboard.type('Team alias');
+    await page.keyboard.press('Control+Enter');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('#results .record')).toContainText('Team alias');
+    await search.fill('Team alias');
+    await search.press('Enter');
+    await expect(page.getByRole('textbox', { name: 'Tag 2' })).toBeFocused();
+    await page.keyboard.type('Team reserve');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const records = (await (await api.get(base + '/tags')).json()).records;
+    expect(records.filter(item => item.address === wallet)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ scope: 'eip155:1', tags: ['Operations'] }),
+      expect.objectContaining({ scope: 'eip155:8453', tags: ['Base operations'] }),
+    ]));
+    expect(records.filter(item => item.address === fresh)).toEqual([
+      expect.objectContaining({ scope: 'eip155:42170', tags: ['Team', 'Team reserve'] }),
+    ]);
   } finally { await api.dispose(); }
 });

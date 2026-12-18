@@ -1,9 +1,15 @@
-import { hostPermission, normalizeScope, parseAddress } from './shared.js';
+import { hostPermission, matchName, parseAddress } from './shared.js';
 import { appearancePanel } from './appearance.js';
-import { $, rpc, emptyState, currentSnapshot, syncText, bookPicker, connectForm, watchBook, tooltips } from './ui.js';
-import { quickNetworks, scopeName } from './networks.js';
-import { checksumAddress } from './checksum.js';
-import { CLOSE_ICON, COPY_ICON, PENCIL_ICON, confirmCopied, resetCopy } from './icons.js';
+import { $, rpc, emptyState, currentSnapshot, syncText, bookPicker, connectForm, watchBook, tooltips, networkPicker, resultHints, resultKeys, shortAddress } from './ui.js';
+import { compareScopes, scopeName } from './networks.js';
+import { addressIdentity, checksumAddress } from './checksum.js';
+import { BACK_ICON, BOOK_ICON, CLOSE_ICON, COPY_ICON, GLOBE_ICON, PENCIL_ICON, SEARCH_ICON, confirmCopied, networkMark, resetCopy, walletMark } from './icons.js';
+
+$('.search-field').insertAdjacentHTML('afterbegin', SEARCH_ICON);
+$('.site-line').insertAdjacentHTML('afterbegin', GLOBE_ICON);
+$('.current-book').insertAdjacentHTML('afterbegin', BOOK_ICON);
+for (const back of document.querySelectorAll('.back')) back.insertAdjacentHTML('afterbegin', BACK_ICON);
+$('#lookup-clear').innerHTML = CLOSE_ICON;
 
 let state = emptyState;
 let sites = {};
@@ -18,7 +24,7 @@ let countsPort;
 let checkingTimer;
 let timedOut = false;
 let siteError = '';
-let resultsQuery = '';
+let fromResults = null;
 let recordsByAddress;
 let editor = null;
 let reloadNeeded = false;
@@ -35,7 +41,6 @@ const node = (tag, className, value) => {
   if (value !== undefined) item.textContent = value;
   return item;
 };
-const shortAddress = address => `${address.slice(0, 8)}…${address.slice(-6)}`;
 
 async function edit(address, scope) {
   const book = state.activeBook;
@@ -46,7 +51,8 @@ async function edit(address, scope) {
     $('#home').hidden = true;
     $('#editor-host').hidden = false;
     tell('');
-    editor = createEditor(shadow, { address, scope, state, popup: true,
+    const focusTag = fromResults?.scope === scope ? fromResults.name : undefined;
+    editor = createEditor(shadow, { address, scope, state, focusTag, popup: true,
       save: draft => rpc({ type: 'Save', draft }),
       close: () => {
         editor = null;
@@ -59,7 +65,6 @@ async function edit(address, scope) {
         rpc({ type: 'State' }).then(result => render(result.state)).catch(tell);
       },
     });
-    editor.focus();
   } catch (error) {
     $('#editor-host').hidden = true;
     $('#home').hidden = false;
@@ -68,8 +73,11 @@ async function edit(address, scope) {
 }
 
 function renderExact(address, output) {
+  // Keep the network that matched the query first, so Enter opens that
+  // precise name. A direct paste starts with the all-networks record.
+  const preferred = fromResults?.multiple ? fromResults.scope : 'global';
   const found = [...(recordsByAddress.get(address) || [])]
-    .sort((a, b) => (a.scope === 'global' ? -1 : b.scope === 'global' ? 1 : scopeName(a.scope).localeCompare(scopeName(b.scope))));
+    .sort((a, b) => compareScopes(a.scope, b.scope, preferred));
   $('#lookup-status').textContent = found.length ? 'Saved names for this address.' : 'No saved names for this address.';
   if (found.length) {
     const group = node('div', 'lookup-detail');
@@ -83,7 +91,7 @@ function renderExact(address, output) {
         open: state.readOnly ? null : () => edit(address, record.scope),
       }));
     }
-    output.append(group);
+    output.append(group, resultHints(state.readOnly ? '' : 'Edit'));
     return;
   }
   if (state.readOnly) {
@@ -92,66 +100,48 @@ function renderExact(address, output) {
   }
   // A pasted address has no reliable chain context, unlike a name read from a
   // website. The global choice is explicit before a new record is written.
-  const controls = node('div', 'add-controls');
+  const controls = node('form', 'add-controls');
   controls.dataset.address = address;
   controls.dataset.book = state.activeBook;
-  const select = node('select');
-  select.setAttribute('aria-label', 'Where new tags apply');
-  for (const [value, label] of [['global', 'All networks'], ...quickNetworks.map(network => [`eip155:${network.chain}`, network.name]), ['custom', 'Other chain…']]) {
-    const option = node('option', '', label); option.value = value; select.append(option);
-  }
-  const chain = node('input', 'add-chain');
-  chain.inputMode = 'numeric'; chain.placeholder = 'Chain ID'; chain.setAttribute('aria-label', 'Chain ID');
-  chain.hidden = true;
-  chain.autocomplete = 'off';
-  const add = node('button', 'primary', 'Add tags');
-  add.type = 'button';
+  const picker = node('div');
+  const add = node('button', 'primary action', 'Add tags');
+  add.type = 'submit';
   const error = node('p', 'lookup-error');
   error.setAttribute('role', 'alert');
-  function clearError() {
-    error.textContent = '';
-    chain.removeAttribute('aria-invalid');
-  }
-  select.onchange = () => {
-    clearError();
-    chain.hidden = select.value !== 'custom';
-    if (!chain.hidden) chain.focus();
-  };
-  chain.oninput = clearError;
-  chain.onkeydown = event => {
-    if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); add.click(); }
-  };
-  add.onclick = () => {
+  const network = networkPicker(picker, 'Where new tags apply', () => { error.textContent = ''; });
+  controls.onsubmit = event => {
+    event.preventDefault();
+    if (state.activeBook !== controls.dataset.book || state.readOnly) return;
     try {
-      const scope = select.value === 'custom' ? normalizeScope(`eip155:${chain.value.trim()}`) : select.value;
+      const scope = network.read();
       error.textContent = '';
       edit(address, scope);
     } catch (failure) {
-      chain.setAttribute('aria-invalid', 'true');
       error.textContent = failure.message;
-      chain.focus();
+      picker.querySelector('input').focus();
     }
   };
-  controls.append(select, add); output.append(controls, chain, error);
+  controls.append(picker, add); output.append(controls, error);
 }
 
-function copyButton(display, className = 'quiet copy') {
-  const copy = node('button', className);
-  copy.type = 'button'; copy.innerHTML = COPY_ICON;
-  copy.setAttribute('aria-label', `Copy ${display}`);
-  return copy;
-}
-
-function resultRow(record, { name = record.tags[0], others = 0, address = '', note = '', scope = '', action = '', open }) {
+function resultRow(record, { name = record.tags[0], others = 0, identity, note = '', scope = '', action = '', open }) {
   const row = node('div', 'lookup-row');
+  const address = identity ? shortAddress(identity.display) : '';
   row.dataset.key = address ? record.address : record.scope;
   const item = node(open ? 'button' : 'div', 'lookup-item');
   if (open) item.type = 'button';
   item.dataset.tip = name;
+  const avatar = node('span', address ? 'avatar' : 'chain-icon');
+  avatar.innerHTML = address ? walletMark(identity.seed) : networkMark(record.scope);
+  item.append(avatar);
   const head = node('span', 'lookup-name');
   head.append(node('strong', '', name));
   if (others > 0) head.append(node('span', 'more-count', `+${others}`));
   item.append(head);
+  if (!address && record.tags.length > 1) {
+    const aliases = node('span', 'lookup-alias', record.tags.slice(1).join(' · '));
+    head.append(aliases);
+  }
   if (address || note || scope) {
     const under = node('small');
     // A long primary name must never push the address or chain out of view.
@@ -170,23 +160,20 @@ function resultRow(record, { name = record.tags[0], others = 0, address = '', no
     [name, note, scope, others > 0 ? `and ${others} more` : '', address, action || (open ? 'Show address details' : '')]
       .filter(Boolean).join(', '));
   item.onclick = open;
-  item.onkeydown = event => {
-    if (event.key === 'Escape') { event.preventDefault(); returnToSearch(); }
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault();
-      const items = [...$('#lookup-result').querySelectorAll('button.lookup-item')];
-      const next = items.indexOf(item) + (event.key === 'ArrowDown' ? 1 : -1);
-      if (next < 0) $('#lookup').focus();
-      else items[next]?.focus();
-    }
-  };
   row.append(item);
   if (address) {
-    const display = checksumAddress(record.address);
-    const copy = copyButton(display, 'quiet lookup-copy');
+    const display = identity.display;
+    const copy = node('button', 'quiet lookup-copy');
+    copy.type = 'button'; copy.innerHTML = COPY_ICON;
+    copy.setAttribute('aria-label', `Copy ${display}`);
+    copy.dataset.tip = `Copy ${display}`;
     copy.onclick = async () => {
       try { await navigator.clipboard.writeText(display); confirmCopied(copy, `Copied ${display}`); }
-      catch { tell('Copy was refused. Open the address to copy it.'); }
+      catch {
+        if (!row.isConnected || $('#home').hidden) return;
+        open();
+        selectAddress(display);
+      }
     };
     row.append(copy);
   }
@@ -195,28 +182,16 @@ function resultRow(record, { name = record.tags[0], others = 0, address = '', no
 
 // Count distinct wallets, but only keep the five results the popup shows.
 // Each network competes with the other names for that wallet first.
-const names = new WeakMap();
 function bestMatches(query) {
   const winners = [];
   let count = 0;
   const compare = (a, b) => a.rank - b.rank || a.record.tags[0].localeCompare(b.record.tags[0]) ||
     a.record.address.localeCompare(b.record.address);
-  for (const [address, records] of recordsByAddress) {
-    const addressRank = address.startsWith(query) ? 2 : address.includes(query) ? 4 : 5;
+  for (const records of recordsByAddress.values()) {
     let choice;
     for (const record of records) {
-      if (!names.has(record)) names.set(record, record.tags.map(tag => tag.toLocaleLowerCase()));
-      const tags = names.get(record);
-      let rank = 5, index = 0;
-      for (let i = 0; i < tags.length; i++) {
-        const tag = tags[i];
-        const score = tag === query ? 0 : tag.startsWith(query) ? 1 : tag.includes(query) ? 3 : 5;
-        if (score < rank) { rank = score; index = i; }
-        if (!rank) break;
-      }
-      rank = Math.min(rank, addressRank);
-      if (rank === 5) continue;
-      const match = { record, rank, name: record.tags[index] };
+      const match = matchName(record, query);
+      if (!match) continue;
       if (!choice || compare(match, choice) < 0) choice = match;
     }
     if (!choice) continue;
@@ -239,8 +214,8 @@ function renderFinder(step = '') {
   $('#lookup-clear').hidden = !input.value;
   const address = parseAddress(value);
   input.rows = address ? 2 : 1;
-  $('.brand').hidden = Boolean(resultsQuery);
-  $('#results-back').hidden = !resultsQuery;
+  $('.brand').hidden = Boolean(fromResults);
+  $('#results-back').hidden = !fromResults;
   $('.site').hidden = !siteURL || Boolean(value);
   const copy = $('#lookup-copy');
   if (copy.dataset.address !== address) resetCopy(copy);
@@ -265,7 +240,7 @@ function renderFinder(step = '') {
     // The placeholder has already said what this takes. Only a book with
     // nothing in it needs a word, because it has nothing else to show.
     if (!state.records.length) output.append(node('p', 'lookup-hint', state.readOnly
-      ? 'No tags yet in this read-only book.' : 'No tags yet. Paste an address to add one.'));
+      ? 'No tags yet in this read-only book.' : 'No tags yet. Paste a wallet address to start.'));
     return;
   }
   if (address) { renderExact(address, output); return; }
@@ -282,31 +257,35 @@ function renderFinder(step = '') {
   const list = node('div', 'lookup-list');
   $('#lookup-status').textContent = `${count} ${count === 1 ? 'address' : 'addresses'} found.`;
   for (const { record, name } of winners) {
+    const identity = addressIdentity(record.address);
+    const multiple = recordsByAddress.get(record.address).length > 1;
     const where = record.scope === 'global'
-      ? ((recordsByAddress.get(record.address)?.length || 0) > 1 ? 'Other networks' : 'All networks')
+      ? (multiple ? 'Other networks' : 'All networks')
       : scopeName(record.scope);
     list.append(resultRow(record, {
       name,
       others: record.tags.length - 1,
-      address: shortAddress(checksumAddress(record.address)),
+      identity,
       note: name === record.tags[0] ? '' : record.tags[0],
       scope: where,
       open: () => {
-        resultsQuery = input.value;
-        input.value = checksumAddress(record.address);
+        fromResults = { query: input.value, name, scope: record.scope, multiple };
+        input.value = identity.display;
         renderFinder('detail'); input.focus();
       },
     }));
   }
-  output.append(list);
+  const actions = node('div', 'lookup-actions');
+  output.append(list, actions);
   if (count > winners.length) {
     // A way to the rest, rather than a sentence about there being more.
     const more = node('button', 'quiet lookup-more', `${count - winners.length} more`);
     more.type = 'button';
     more.setAttribute('aria-label', `Open ${count - winners.length} more matching addresses in the book`);
     more.onclick = () => openBook(value).catch(tell);
-    output.append(more);
+    actions.append(more);
   }
+  actions.append(resultHints('Open'));
 }
 const setup = connectForm({ container: $('#server'), state: () => state, created: render,
   busy: value => { busy = value; render(); }, error: tell,
@@ -316,25 +295,12 @@ const setup = connectForm({ container: $('#server'), state: () => state, created
     tell('');
   },
 });
-const picker = bookPicker({
-  connect: () => setup.open(),
-  // One field is not worth a dialog: the book is made and its row opens on its
-  // own name. A refusal — twenty books already — lands where every other one
-  // does, on the page behind the menu.
-  create: async () => {
-    try { const { book } = await rpc({ type: 'AddBook', name: '', storage: { kind: 'device' } }); tell(''); return book; }
-    catch (error) { tell(error); throw error; }
-  },
-  choose: async book => {
-    try { await rpc({ type: 'Use', book }); tell(''); } catch (error) { tell(error); }
-  },
-  // A refused name is reported in the row being typed in, so the picker keeps it.
-  rename: async (book, name) => { await rpc({ type: 'RenameBook', book, name }); tell(''); },
-});
+const picker = bookPicker({ connect: () => setup.open(), tell });
 function render(next = state) {
   if (!currentSnapshot(next, state)) return;
   const switched = next.activeBook !== state.activeBook;
   const updated = switched || next.records !== state.records || next.readOnly !== state.readOnly;
+  if (switched) fromResults = null;
   if (next.records !== state.records) recordsByAddress = null;
   state = next;
   picker(state);
@@ -491,17 +457,26 @@ async function checkAccess() {
 chrome.permissions.onRemoved.addListener(() => checkAccess().catch(tell));
 function returnToSearch(clear = false) {
   const input = $('#lookup');
-  input.value = clear ? '' : resultsQuery;
-  resultsQuery = '';
+  tell('');
+  input.value = clear ? '' : fromResults?.query || '';
+  fromResults = null;
   renderFinder(input.value ? 'back' : ''); input.focus();
 }
 $('#results-back').onclick = () => returnToSearch();
 $('#lookup').oninput = event => {
   const input = event.target;
+  tell('');
   if (input.value.includes('\n')) input.value = input.value.replaceAll('\n', ' ').trim();
-  resultsQuery = '';
+  fromResults = null;
   renderFinder();
 };
+function selectAddress(display) {
+  const input = $('#lookup');
+  input.value = display;
+  input.focus();
+  input.select();
+  tell('Address selected. Copy it with your keyboard.');
+}
 $('#lookup-copy').innerHTML = COPY_ICON;
 $('#lookup-copy').onclick = async () => {
   const address = parseAddress($('#lookup').value.trim());
@@ -513,29 +488,19 @@ $('#lookup-copy').onclick = async () => {
     if (current()) confirmCopied($('#lookup-copy'), 'Address copied');
   }
   catch {
-    if (!current()) return;
-    $('#lookup').value = display;
-    $('#lookup').focus(); $('#lookup').select();
-    tell('Address selected. Copy it with your keyboard.');
+    if (current() && !$('#home').hidden) selectAddress(display);
   }
 };
-$('#lookup').onkeydown = event => {
-  if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
-  if (event.key === 'ArrowDown') {
-    const first = $('#lookup-result button.lookup-item');
-    if (first) { event.preventDefault(); first.focus(); }
-  }
-  if (event.key === 'Enter') {
-    event.preventDefault();
-    $('#lookup-result button.lookup-item, #lookup-result .add-controls button')?.click();
-  }
-};
+resultKeys($('#lookup'), $('#lookup-result'), {
+  row: '.lookup-row', primary: 'button.lookup-item',
+  copy: row => row?.querySelector('.lookup-copy') || $('#lookup-copy:not([hidden])'),
+  fallback: () => $('#lookup-result .add-controls button'),
+});
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || document.querySelector('#location-menu:popover-open')) return;
   if (!$('#look').hidden) { event.preventDefault(); appearance.close(); }
   else if (!$('#home').hidden && $('#lookup').value) { event.preventDefault(); returnToSearch(); }
 });
-$('#lookup-clear').innerHTML = CLOSE_ICON;
 $('#lookup-clear').onclick = () => returnToSearch(true);
 $('#reload').onclick = () => chrome.runtime.reload();
 $('#retry').onclick = async () => {
@@ -558,7 +523,7 @@ $('#open-book').onclick = async () => {
   const button = $('#open-book');
   if (button.disabled) return;
   button.disabled = true; tell('');
-  try { await openBook(); }
+  try { await openBook($('#lookup').value.trim()); }
   catch (error) { tell(error); }
   finally { button.disabled = false; }
 };
