@@ -29,33 +29,71 @@ export function watchBook(held, render) {
 export function tooltips() {
   const tip = document.createElement('div');
   tip.className = 'tip';
-  tip.hidden = true;
+  tip.popover = 'manual';
+  tip.setAttribute('aria-hidden', 'true');
   document.body.append(tip);
-  let showing = null;
-  const hide = () => { showing = null; tip.hidden = true; };
-  const show = element => {
-    const text = element.dataset.tip;
-    if (!text) return hide();
-    showing = element;
-    tip.textContent = text;
-    tip.hidden = false;
-    const anchor = element.getBoundingClientRect();
-    const box = tip.getBoundingClientRect();
-    const under = anchor.bottom + 6;
-    const fits = under + box.height < innerHeight;
-    tip.style.left = `${Math.max(6, Math.min(innerWidth - box.width - 6, anchor.left + (anchor.width - box.width) / 2))}px`;
-    tip.style.top = `${Math.max(6, fits ? under : anchor.top - box.height - 6)}px`;
-  };
-  const wanted = event => event.target.closest?.('[data-tip]') || null;
-  document.addEventListener('pointerover', event => {
-    const found = wanted(event);
-    if (found !== showing) found ? show(found) : hide();
+  let target = null;
+  let timer;
+  // A book update can remove a hovered result without firing pointerout.
+  const changed = new MutationObserver(() => {
+    if (!target?.isConnected || !target.getClientRects().length) hide();
   });
-  // A press is an answer; the hint has done its work.
-  document.addEventListener('pointerdown', hide);
-  document.addEventListener('focusin', event => { const found = wanted(event); found ? show(found) : hide(); });
+  function hide() {
+    clearTimeout(timer);
+    changed.disconnect();
+    target = null;
+    if (tip.matches(':popover-open')) tip.hidePopover();
+  }
+  function hint(element) {
+    const clipped = child => child && child.scrollWidth > child.clientWidth;
+    // Keep clear of rows that already show the whole name or address.
+    if (element.matches('.lookup-item')) {
+      return [...element.querySelectorAll('.lookup-name strong, .lookup-alias')].filter(clipped)
+        .map(child => child.textContent).join(' · ');
+    }
+    if (element.matches('#location') && !clipped(element.querySelector('span'))) return '';
+    if (element.matches('[data-book]') && !clipped(element.querySelector('strong'))) return '';
+    if (element.closest('.tag-cell') && element.closest('tr').querySelector('.address-full')?.getClientRects().length) return '';
+    return element.dataset.tip;
+  }
+  function show() {
+    if (!target?.isConnected || !target.getClientRects().length || target.matches('[aria-expanded="true"], .confirmed')) return;
+    const text = hint(target);
+    if (!text) return;
+    tip.textContent = text;
+    tip.classList.toggle('hex', /0x[0-9a-f]{40}/i.test(text));
+    tip.showPopover();
+    const anchor = target.getBoundingClientRect();
+    const line = target.closest('#results tr')?.getBoundingClientRect() || anchor;
+    const box = tip.getBoundingClientRect();
+    const under = line.bottom + 4;
+    const fits = under + box.height + 6 <= innerHeight;
+    tip.style.left = `${Math.max(6, Math.min(document.documentElement.clientWidth - box.width - 6, anchor.left + (anchor.width - box.width) / 2))}px`;
+    tip.style.top = `${Math.max(6, fits ? under : line.top - box.height - 4)}px`;
+    changed.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
+  }
+  const schedule = event => {
+    const element = event.target.closest?.('[data-tip]');
+    if (element === target) return;
+    hide();
+    if (!element?.dataset.tip) return;
+    target = element;
+    timer = setTimeout(show, 360);
+  };
+  document.addEventListener('pointerover', event => {
+    if (!event.buttons && event.pointerType !== 'touch') schedule(event);
+  });
+  document.addEventListener('pointerout', event => {
+    if (target?.contains(event.target) && !target.contains(event.relatedTarget)) hide();
+  });
+  document.addEventListener('focusin', event => {
+    if (event.target.matches(':focus-visible')) schedule(event);
+  });
+  document.addEventListener('pointerdown', hide, true);
   document.addEventListener('focusout', hide);
-  document.addEventListener('keydown', event => { if (event.key === 'Escape') hide(); });
+  document.addEventListener('keydown', hide, true);
+  window.addEventListener('blur', hide);
+  window.addEventListener('resize', hide);
   window.addEventListener('scroll', hide, { capture: true, passive: true });
 }
 
@@ -234,6 +272,7 @@ export function bookPicker({ choose, create, connect, rename }) {
     const button = document.createElement('button');
     button.type = 'button';
     button.dataset.book = item.id;
+    button.dataset.tip = item.name;
     button.setAttribute('role', 'menuitemradio');
     button.setAttribute('aria-checked', String(item.id === latest.activeBook));
     button.setAttribute('aria-keyshortcuts', 'F2 ArrowRight');

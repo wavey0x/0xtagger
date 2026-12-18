@@ -23,10 +23,9 @@ h2 { margin: 0; font-size: 16px; font-weight: 800; letter-spacing: -.3px; }
 .message { margin: 8px 0 0; font-size: 11px; color: var(--0xtagger-warning); overflow-wrap: anywhere; }
 .message[role="alert"] { color: var(--0xtagger-error); }
 .message:empty,[hidden] { display: none !important; }
-/* A native tooltip waits about a second and arrives in the operating
-   system's styling. This one shows on the first frame, and is placed
-   against the viewport so a control at the edge of the popup still reads. */
-.tip { position: fixed; z-index: 2147483647; max-width: 220px; overflow-wrap: anywhere; padding: 6px 8px; border: 1px solid var(--0xtagger-line); border-radius: 6px; font-size: 11px; font-weight: 600; line-height: 1.35; color: var(--0xtagger-ink); background: var(--0xtagger-panel); box-shadow: var(--0xtagger-shadow); pointer-events: none; }
+/* Share the top layer with the menu, even when its viewport scrolls. */
+.tip { position: fixed; inset: auto; margin: 0; width: max-content; max-width: min(330px, 100% - 12px); overflow-wrap: anywhere; text-wrap: balance; padding: 6px 8px; border: 1px solid var(--0xtagger-line); border-radius: 6px; font-size: 11px; font-weight: 600; line-height: 1.4; color: var(--0xtagger-ink); background: var(--0xtagger-panel); box-shadow: var(--0xtagger-shadow); pointer-events: none; }
+.tip.hex { font: 11px/1.4 ui-monospace, monospace; }
 label { display: block; margin-bottom: 4px; font-size: 11px; font-weight: 650; }
 /* Boxes people type in. A checkbox or radio is a glyph, not a field: given
    this width it stretches and shoves its own label across the row. */
