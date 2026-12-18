@@ -2,6 +2,17 @@ import { editorStyles } from './editor.js';
 import { brightness } from './colors.js';
 import { UI_ATTRIBUTE } from './shared.js';
 
+const stopAtBoundary = event => event.stopPropagation();
+// A site's bubbling shortcuts should still work everywhere outside our UI.
+// Suppress propagation here, after the control received the event. Keep
+// browser defaults such as text selection, Tab and clipboard operations.
+export function isolateControls(root, editor = false) {
+  const types = ['keydown', 'keyup', 'keypress', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick'];
+  if (editor) types.push('pointerdown', 'beforeinput', 'input', 'change', 'paste', 'copy', 'cut', 'drop',
+    'compositionstart', 'compositionupdate', 'compositionend');
+  for (const type of types) root.addEventListener(type, stopAtBoundary);
+}
+
 // A website can put a dark sidebar on a light page, or the reverse. Composite
 // each solid background over its ancestors once per paint batch. Observe the
 // composed tree so that slotted content sees the card it actually sits on.
@@ -49,12 +60,9 @@ function surfaces(doc, win) {
 export async function createOverlay(doc, win) {
   const host = doc.createElement('div');
   host.setAttribute(UI_ATTRIBUTE, '');
-  host.style.cssText = 'position:absolute;left:0;top:0;z-index:2147483647;pointer-events:none;';
+  host.style.cssText = 'all:initial;position:absolute;left:0;top:0;z-index:2147483647;pointer-events:none;';
   const shadow = host.attachShadow({ mode: 'open' });
-  // Editing belongs to this overlay, not a website's document-level outside
-  // click handler. Let inputs and buttons act normally before stopping the
-  // bubble; genuine clicks outside still reach both the editor and the site.
-  shadow.addEventListener('click', event => event.stopPropagation());
+  isolateControls(shadow, true);
   // The root is open, so a website script can reach the editor's controls and
   // dispatch events at them. Nothing inside hears an event no person made:
   // otherwise a script could type a draft, or mark a tag for removal, and leave

@@ -201,6 +201,42 @@ test('editor clicks do not reach native outside-click handlers, but website clic
   expect(await page.evaluate(() => window.saves.at(-1))).toMatchObject({ address, tags: ['Saved by leaving', 'Operations'] });
 });
 
+test('keyboard editing and network typeahead stay out of website shortcuts', async ({ page }) => {
+  await page.setViewportSize({ width: 355, height: 260 });
+  await start(page);
+  const button = edit(page);
+  await page.evaluate(() => {
+    window.native = [];
+    for (const type of ['keydown', 'input', 'pointerup']) {
+      document.addEventListener(type, event => window.native.push(event.type));
+    }
+  });
+  await button.focus();
+  await button.press('Enter');
+  await input(page).pressSequentially('Payments');
+  const network = page.locator('.network').first();
+  await network.press('ArrowDown');
+  await page.keyboard.type('arb');
+  await expect(page.getByRole('option', { name: /Arbitrum/ })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(network).toBeFocused();
+  await expect(input(page)).toHaveValue('Payments');
+  await network.click();
+  await page.keyboard.press('End');
+  await expect(page.getByRole('option').last()).toBeFocused();
+  await page.keyboard.press('Home');
+  await page.keyboard.type('bas');
+  await page.keyboard.press('Enter');
+  await expect(input(page)).toBeFocused();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(button).toBeFocused();
+  expect(await page.evaluate(() => window.saves)).toContainEqual(
+    expect.objectContaining({ address, scope: 'eip155:8453', tags: ['Payments'] }));
+  expect(await page.evaluate(() => window.native)).toEqual([]);
+  await page.locator('#native-input').press('p');
+  expect(await page.evaluate(() => window.native)).toEqual(['keydown', 'input']);
+});
+
 test('the tag that opened the editor closes it, saving the draft; the close button saves too', async ({ page }) => {
   await start(page);
   await edit(page).click();

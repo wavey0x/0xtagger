@@ -85,34 +85,50 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   let pageNotice = '';
 
   const panel = element(modal ? 'dialog' : 'section', undefined, { class: 'editor', role: 'dialog', 'aria-label': 'Edit wallet tags' });
-  panel.innerHTML = `<header><span class="brand" role="img" aria-label="0xtagger">${EDITOR_MARK}</span><code></code><button type="button" class="quiet copy" aria-label="Copy">${COPY_ICON}</button><span class="source"></span>${visibility ? '<div class="visibility-group"><button type="button" class="quiet visibility" role="switch" aria-label="Show my tags for this address" aria-checked="true"></button></div>' : `<button type="button" class="quiet close" aria-label="Close editor" title="Close">${CLOSE_ICON}</button>`}</header>
-    <div class="lines"></div><div class="foot"><button type="button" class="quiet add" aria-label="Add tag" title="Add tag">${PLUS_ICON}</button><button type="button" class="quiet discard" title="Leave without saving (Esc)" hidden>Cancel</button></div>${descriptions ? `<details class="description"><summary></summary><textarea maxlength="${MAX_DESCRIPTION_LENGTH}" autocomplete="off" data-bwignore="true"></textarea></details>` : ''}<div class="networks" role="listbox" aria-label="Save for" popover="manual"></div>
+  panel.innerHTML = `
+    <header>
+      <span class="brand" role="img" aria-label="0xtagger">${EDITOR_MARK}</span>
+      <code></code>
+      <button type="button" class="quiet copy" aria-label="Copy">${COPY_ICON}</button>
+      <span class="source"></span>
+      ${visibility ? '<div class="visibility-group"><button type="button" class="quiet visibility" role="switch" aria-label="Show my tags for this address" aria-checked="true"></button></div>' : ''}
+      <button type="button" class="quiet close" aria-label="Close editor" title="Close">${CLOSE_ICON}</button>
+    </header>
+    <div class="fields">
+      <div class="lines"></div>
+      <div class="extras">
+        ${descriptions ? `<details class="description"><summary></summary><textarea maxlength="${MAX_DESCRIPTION_LENGTH}" autocomplete="off" data-bwignore="true"></textarea></details>` : ''}
+        ${modal && own ? '<button type="button" class="quiet clear">Remove tags</button>' : ''}
+      </div>
+    </div>
     <p class="notice" role="status"></p><div class="conflict" hidden></div>
-    <div class="extras">${modal && own ? '<button type="button" class="quiet clear">Remove tags</button>' : ''}</div>`;
+    <div class="foot">
+      <button type="button" class="quiet add" aria-label="Add tag">${PLUS_ICON}Add tag</button>
+      <button type="button" class="quiet discard" title="Leave without saving (Esc)" hidden>Cancel</button>
+      <button type="button" class="save" title="Save (Enter)">Save</button>
+    </div>
+    <div class="networks" role="listbox" aria-label="Save for" popover="manual"></div>`;
+  if (popup) panel.classList.add('popup');
   container.replaceChildren(panel);
-  if (modal) panel.showModal();
   const get = selector => panel.querySelector(selector);
-  if (popup) {
-    panel.classList.add('popup');
-    get('code').classList.add('whole');
-    const submit = element('button', 'Save', { type: 'button', class: 'save', title: 'Save (Enter)' });
-    submit.onclick = event => { if (event.isTrusted) commit(all().filter(pending)); };
-    get('.foot').append(submit);
-  }
+  if (popup) get('code').classList.add('whole');
+  get('.save').onclick = event => { if (event.isTrusted) commit(all().filter(pending)); };
   // A description belongs to the network the editor was opened for. Like the
   // tags, it saves on leaving; Enter is a line break, so Cmd/Ctrl+Enter saves.
   if (descriptions) {
     const input = get('.description textarea');
     input.setAttribute('aria-label', `Description for ${scopeName(opened)}`);
     get('.description').open = Boolean(description);
-    input.oninput = () => { description = input.value; updateControls(); };
+    input.oninput = () => { description = input.value; showDescription(); updateActions(); };
     input.onkeydown = event => {
       if (event.isTrusted && event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); commit(all().filter(pending)); }
     };
   }
   function showDescription() {
     if (!descriptions) return;
-    get('.description summary').textContent = `${description ? 'Description' : 'Add description'} · ${scopeName(opened)}`;
+    const summary = get('.description summary');
+    const title = `${description ? 'Description' : 'Add description'} · ${scopeName(opened)}`;
+    if (summary.textContent !== title) summary.textContent = title;
     const input = get('.description textarea');
     if (input.value !== description) input.value = description;
     input.disabled = phase !== 'idle' || activeState.readOnly === true;
@@ -188,6 +204,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     const button = get('.visibility');
     get('.visibility-group').hidden = !view.available;
     button.disabled = !view.enabled;
+    if (button.firstChild && button.getAttribute('aria-checked') === String(!view.hidden)) return;
     button.setAttribute('aria-checked', String(!view.hidden));
     button.innerHTML = view.hidden ? EYE_OFF_ICON : EYE_ICON;
     button.title = `${view.hidden ? 'Show my tags' : 'Show website original'} for this address on this page. Resets on refresh.`;
@@ -195,7 +212,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   if (visibility) get('.visibility').onclick = () => { if (!closed) { toggleVisibility(); updateVisibility(); } };
   // The toolbar popup has explicit Save and Cancel actions. Closing it must
   // never issue a write. The book keeps its existing click-away behavior.
-  else if (popup) {
+  if (popup) {
     get('.close').title = 'Close without saving';
     get('.close').onclick = finish;
   }
@@ -210,16 +227,31 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     catch { get('code').classList.add('whole'); get('.notice').textContent = 'Select the full address above to copy it.'; queueMicrotask(onLayout); }
   };
 
-  // The network menu, shared by every line. It lives in the top layer, so
-  // neither the panel's own scrolling nor a website's clipping can cut it off.
-  // A network's own logo where there is one; a plain disc for any other chain.
+  // Menus on a site use the browser's top layer to escape clipping. A
+  // toolbar popup sizes itself from its content, so its list opens in flow.
   const networkMark = choice => (choice === 'global' ? GLOBE_ICON : chainLogos[choice.slice(7)] || '<i class="dot"></i>');
-  function placeMenu(button) {
-    const at = button.getBoundingClientRect();
-    const height = menu.offsetHeight;
-    const below = innerHeight - at.bottom - 8;
-    menu.style.left = `${Math.max(8, Math.min(at.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8))}px`;
-    menu.style.top = `${below >= height || at.top < height ? at.bottom + 4 : at.top - height - 4}px`;
+  if (popup) { menu.removeAttribute('popover'); menu.hidden = true; }
+  function placeMenu() {
+    if (popup || !menuFor) return;
+    const at = menuFor.button.getBoundingClientRect();
+    const wanted = Math.min(328, menu.scrollHeight + 2);
+    const below = frame.innerHeight - at.bottom - 12;
+    const above = at.top - 12;
+    const down = below >= wanted || below >= above;
+    const height = Math.min(wanted, Math.max(104, down ? below : above), frame.innerHeight - 16);
+    const top = down ? at.bottom + 4 : at.top - height - 4;
+    const width = menu.offsetWidth;
+    menu.style.maxHeight = `${height}px`;
+    menu.style.left = `${Math.max(8, Math.min(at.right - width, frame.innerWidth - width - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(top, frame.innerHeight - height - 8))}px`;
+  }
+  function focusOption(option) {
+    option.focus({ preventScroll: true });
+    // Scrolling a list must never drag the host page along with it.
+    const scroller = popup ? get('.fields') : menu;
+    const rect = option.getBoundingClientRect(), bounds = scroller.getBoundingClientRect();
+    if (rect.bottom > bounds.bottom - 5) scroller.scrollTop += rect.bottom - bounds.bottom + 5;
+    if (rect.top < bounds.top + 5) scroller.scrollTop += rect.top - bounds.top - 5;
   }
   function openMenu(item, button) {
     closeMenu();
@@ -229,41 +261,68 @@ export function createEditor(container, { address, scope: opened = 'global', sta
       const option = element('button', undefined, { type: 'button', role: 'option', 'aria-selected': String(choice === item.scope), 'data-scope': choice, tabindex: '-1' });
       option.innerHTML = networkMark(choice);
       option.append(element('span', scopeName(choice), { class: 'name' }));
-      // A network with its own tags for this address is marked, which is the
-      // only way to see an override without opening the book.
       const named = choice !== 'global' && known(choice).tags.join(', ');
-      if (named) { option.append(element('i', undefined, { class: 'own' })); option.title = named; }
+      if (named) { option.append(element('i', undefined, { class: 'own', 'aria-label': 'Has tags' })); option.title = named; }
       option.append(element('span', scopeSymbol(choice), { class: 'symbol' }));
-      option.onclick = () => { closeMenu(); item.scope = choice; renderLines(null); (rowOf(item)?.querySelector('textarea:not(:disabled)') || rowOf(item)?.querySelector('.network'))?.focus(); };
+      option.onclick = () => {
+        closeMenu();
+        item.scope = choice;
+        showLine(item);
+        updateControls();
+        rowOf(item).querySelector('textarea').focus({ preventScroll: true });
+      };
       return option;
     }));
-    menuFor = { item, button };
-    menu.showPopover();
+    menuFor = { item, button, letters: '', typedAt: 0 };
+    if (popup) {
+      button.closest('.row').after(menu);
+      menu.hidden = false;
+    } else {
+      menu.showPopover();
+      placeMenu();
+      frame.addEventListener('resize', placeMenu, { passive: true });
+      frame.addEventListener('scroll', placeMenu, { capture: true, passive: true });
+      get('.fields').addEventListener('scroll', placeMenu, { passive: true });
+    }
     button.setAttribute('aria-expanded', 'true');
-    placeMenu(button);
-    menu.querySelector('[aria-selected="true"]').focus({ preventScroll: true });
-    addEventListener('scroll', closeMenu, { capture: true, passive: true });
-    addEventListener('resize', closeMenu, { passive: true });
+    focusOption(menu.querySelector('[aria-selected="true"]'));
   }
   function closeMenu() {
     if (!menuFor) return;
     menuFor.button.setAttribute('aria-expanded', 'false');
     menuFor = null;
-    menu.hidePopover();
-    removeEventListener('scroll', closeMenu, { capture: true });
-    removeEventListener('resize', closeMenu);
+    if (popup) {
+      menu.hidden = true;
+      panel.append(menu);
+    } else {
+      menu.hidePopover();
+      frame.removeEventListener('resize', placeMenu);
+      frame.removeEventListener('scroll', placeMenu, { capture: true });
+      get('.fields').removeEventListener('scroll', placeMenu);
+    }
   }
   menu.addEventListener('keydown', event => {
-    const options = [...menu.querySelectorAll('[role="option"]')];
+    if (!menuFor || event.isComposing) return;
+    const options = [...menu.children];
     const at = options.indexOf(menu.getRootNode().activeElement);
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (step) { event.preventDefault(); options[(at + step + options.length) % options.length].focus(); }
-    else if (event.key === 'Home' || event.key === 'End') { event.preventDefault(); options.at(event.key === 'Home' ? 0 : -1).focus(); }
+    let destination;
+    if (step) destination = options[(at + step + options.length) % options.length];
+    else if (event.key === 'Home' || event.key === 'End') destination = options.at(event.key === 'Home' ? 0 : -1);
     else if (event.key === 'Escape' || event.key === 'Tab') {
-      event.preventDefault(); event.stopPropagation();
-      const button = menuFor?.button;
-      closeMenu(); button?.focus();
+      if (event.key === 'Escape') event.preventDefault();
+      event.stopPropagation();
+      const { button } = menuFor;
+      closeMenu();
+      button.focus({ preventScroll: true });
+    } else if (!event.metaKey && !event.ctrlKey && !event.altKey && /^[a-z0-9]$/i.test(event.key)) {
+      const letter = event.key.toLowerCase();
+      menuFor.letters = (event.timeStamp - menuFor.typedAt < 650 ? menuFor.letters : '') + letter;
+      menuFor.typedAt = event.timeStamp;
+      const matches = text => options.find(option => scopeName(option.dataset.scope).toLowerCase().startsWith(text));
+      destination = matches(menuFor.letters) || matches(letter);
     }
+    if (destination) { event.preventDefault(); focusOption(destination); }
   });
 
   // A name the editor filled in reads as any other tag would, because it is
@@ -294,12 +353,12 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     let notice = pageNotice;
     if (activeState.readOnly) notice = 'This book is read-only.';
     if (switched) notice = `You switched to ${activeState.bookName}. Close this editor and try again.`;
-    get('.notice').textContent = phase === 'saved' ? '' : notice;
-    queueMicrotask(onLayout);
+    if (get('.notice').textContent !== notice) get('.notice').textContent = phase === 'saved' ? '' : notice;
   }
   // Typing does no layout work of its own; only a name wrapping onto another
   // line, or back, changes the panel's height and moves it.
-  const wraps = new ResizeObserver(() => onLayout());
+  const wraps = new ResizeObserver(() => { if (!closed) onLayout(); });
+  wraps.observe(panel);
   const rowOf = item => [...panel.querySelectorAll('.row')][all().indexOf(item)];
   // One line's state, said on the line: tinted while it has something to save,
   // plain once it is saved.
@@ -315,7 +374,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     row.querySelector('.network').classList.toggle('everywhere', item.scope === 'global');
     const remove = row.querySelector('.remove');
     if (remove) {
-      const index = all().indexOf(item) + 1;
+      const index = Number(row.dataset.index) + 1;
       // A removed line says what will happen and offers the way back in words.
       if (item.removed) remove.textContent = 'Undo'; else remove.innerHTML = CLOSE_ICON;
       remove.setAttribute('aria-label', `${item.removed ? 'Keep' : 'Remove'} tag ${index}`);
@@ -325,27 +384,33 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   function updateControls() {
     updateVisibility();
     showDescription();
+    const items = all();
     const busy = phase !== 'idle' || activeState.readOnly === true;
+    if (panel.dataset.phase !== phase) panel.dataset.phase = phase;
     panel.querySelectorAll('.row').forEach((row, index) => {
-      const item = all()[index];
+      const item = items[index];
       row.querySelector('textarea').disabled = busy || Boolean(item?.removed);
       row.querySelector('.network').disabled = busy;
       const remove = row.querySelector('.remove');
       if (remove) remove.disabled = busy;
     });
-    // "+" waits until there is a tag to add another to.
-    get('.add').hidden = all().includes(fresh) && !fresh.tag.trim();
     get('.add').disabled = busy;
-    // Leaving without saving, said where it can be seen while there is
-    // something to lose. Escape does the same.
-    get('.discard').hidden = !popup && !edited();
     get('.discard').disabled = phase !== 'idle';
-    if (popup) {
-      get('.close').disabled = phase !== 'idle';
-      get('.save').disabled = busy || !edited() || activeState.activeBook !== book;
-      get('.save').textContent = phase === 'saving' ? 'Saving…' : phase === 'saved' ? 'Saved' : 'Save';
-    }
+    get('.close').disabled = popup && phase !== 'idle';
     if (get('.clear')) get('.clear').disabled = busy || !lines.some(item => !item.removed);
+    updateActions();
+  }
+  // Typing updates only this line and the actions. Never rebuild icons or
+  // reassign disabled states on every other field at the keyboard repeat rate.
+  function updateActions() {
+    const changed = edited();
+    get('.add').hidden = (!lines.length || adding) && !fresh.tag.trim();
+    get('.discard').hidden = !popup && !changed;
+    if (!popup) get('.close').title = changed ? 'Save and close' : 'Close';
+    const submit = get('.save');
+    submit.disabled = phase !== 'idle' || activeState.readOnly || activeState.activeBook !== book || !(changed || untouched());
+    const label = phase === 'saving' ? 'Saving…' : phase === 'saved' ? 'Saved' : 'Save';
+    if (submit.textContent !== label) submit.textContent = label;
   }
   // A new order for the lines. Tags whose order changed within their network
   // are waiting to be saved, since that order is what a page reads.
@@ -367,8 +432,8 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     renderLines(lines.length);
   };
   function renderLines(focusAt = 0) {
+    closeMenu();
     const items = all();
-    wraps.disconnect();
     get('.lines').classList.toggle('ranked', lines.length > 1);
     get('.lines').replaceChildren(...items.map((item, index) => {
       const row = element('div', undefined, { class: item === fresh ? 'row fresh' : 'row' });
@@ -383,7 +448,9 @@ export function createEditor(container, { address, scope: opened = 'global', sta
         item.tag = input.value;
         row.classList.remove('refused');
         if (row.classList.contains('saved')) clearConfirmation(row);
-        showLine(item, row); if (item === fresh) attribution(); updateControls();
+        row.classList.toggle('dirty', pending(item));
+        if (item === fresh) attribution();
+        updateActions();
       };
       // Order is priority: within one network, the first is the one a page
       // shows. A row is dragged by its handle, or moved with Alt and an arrow.
@@ -425,11 +492,13 @@ export function createEditor(container, { address, scope: opened = 'global', sta
       });
       const network = element('button', undefined, { type: 'button', class: 'network', 'aria-haspopup': 'listbox', 'aria-expanded': 'false' });
       network.innerHTML = `<span class="network-mark"></span><span class="symbol" aria-hidden="true"></span><span class="save-scope"></span>${CHEVRON_ICON}`;
+      network.onkeydown = event => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); openMenu(item, network); }
+      };
       network.onclick = () => { if (menuFor?.item === item) closeMenu(); else openMenu(item, network); };
       // The tick that confirms a save, shown on the line's corner only then.
       const mark = element('span', undefined, { class: 'mark', 'aria-hidden': 'true' });
       row.append(input, network, mark);
-      wraps.observe(input);
       if (item !== fresh) {
         const remove = element('button', undefined, { type: 'button', class: 'quiet remove' });
         // A line never saved has nothing to keep: removing it is immediate.
@@ -447,7 +516,17 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     queueMicrotask(onLayout);
     if (focusAt === null) return;
     const input = panel.querySelectorAll('.row textarea')[focusAt];
-    if (input && !input.disabled) { input.focus(); input.select(); }
+    if (input && !input.disabled) {
+      input.focus({ preventScroll: true });
+      input.select();
+      const fields = get('.fields');
+      if (fields.scrollHeight > fields.clientHeight) {
+        const bounds = fields.getBoundingClientRect();
+        const active = input.closest('.row').getBoundingClientRect();
+        if (active.bottom > bounds.bottom) fields.scrollTop += active.bottom - bounds.bottom;
+        else if (active.top < bounds.top) fields.scrollTop += active.top - bounds.top;
+      }
+    }
   }
 
   // The lists a save of these lines writes: for each network they touch, every
@@ -600,6 +679,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
       else finish();
     }
   });
+  if (modal) panel.showModal();
   guard();
   renderLines();
   return {

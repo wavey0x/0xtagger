@@ -2,7 +2,7 @@ import { adapters } from './adapters.js';
 import { addressAt } from './detect.js';
 import { applyChange, indexBook, parseAddress, query, recordKey, normalizeScope, scanDelay, usableName, UI, UI_ATTRIBUTE, UNSAFE_HOST } from './shared.js';
 import { createEditor } from './editor.js';
-import { createOverlay } from './overlay.js';
+import { createOverlay, isolateControls } from './overlay.js';
 import { TAG_ICON } from './icons.js';
 import { tagAppearance } from './look.js';
 import { checksumAddress } from './checksum.js';
@@ -174,6 +174,7 @@ export async function createPageController({
     slot.setAttribute('data-0xtagger-edit', '');
     slot.style.cssText = 'all:initial;display:inline-flex;vertical-align:middle;flex-shrink:0;width:20px;height:20px;margin-inline-start:3px;font-size:14px;';
     const root = slot.attachShadow({ mode: 'open' });
+    isolateControls(root);
     root.adoptedStyleSheets = overlay.shadow.adoptedStyleSheets;
     const button = doc.createElement('button');
     button.type = 'button'; button.className = 'inline-tag';
@@ -186,7 +187,7 @@ export async function createPageController({
     button.onpointerdown = event => { event.preventDefault(); event.stopPropagation(); };
     button.onclick = event => {
       event.preventDefault(); event.stopPropagation();
-      open(targets.get(target.element), { toggle: true, trusted: event.isTrusted });
+      if (event.isTrusted) open(targets.get(target.element), { toggle: true });
     };
     root.append(button);
     target.editButton = slot;
@@ -699,7 +700,7 @@ export async function createPageController({
         // click away that saved first has already put it somewhere else.
         const holder = doc.activeElement;
         const stray = !holder || holder === doc.body || holder.matches?.(`[${UI_ATTRIBUTE}]`) || holder.closest?.(`[${UI_ATTRIBUTE}]`);
-        if (stray && opener?.isConnected) opener.focus({ preventScroll: true });
+        if (stray && doc.hasFocus() && opener?.isConnected) opener.focus({ preventScroll: true });
       },
     });
     position();
