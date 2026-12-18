@@ -52,6 +52,7 @@ export function appearancePanel({ tell, onReloadNeeded }) {
   }
   function close() {
     panel.hidden = true;
+    $('#home').classList.add('returning');
     $('#home').hidden = false;
     $('#lookup').focus();
   }
@@ -59,6 +60,10 @@ export function appearancePanel({ tell, onReloadNeeded }) {
     if (panel.hidden) return;
     preview.replaceSync(tagAppearance(choice).css);
     for (const radio of panel.querySelectorAll('[type=radio]')) radio.checked = choice[radio.name] === radio.value;
+    for (const group of panel.querySelectorAll('.segments')) {
+      const selected = [...group.children].indexOf(group.querySelector('input:checked').parentElement);
+      group.style.setProperty('--selected', `${selected * 100}%`);
+    }
     $('#color-name').textContent = colors[choice.color] || choice.color;
     $('#look-reset').disabled = same(choice, DEFAULT_LOOK);
     const custom = isTagColor(choice.color);

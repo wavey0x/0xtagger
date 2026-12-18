@@ -11,22 +11,11 @@ button:focus-visible,input:focus-visible,textarea:focus-visible { outline: 2px s
 .editor { color: var(--0xtagger-ink); width: 300px; max-width: calc(100vw - 20px); max-height: calc(100vh - 20px); overflow: auto; padding: 7px 8px; border: 1px solid var(--0xtagger-line); border-radius: 12px; background: linear-gradient(145deg, var(--0xtagger-sheen), transparent 45%), var(--0xtagger-glass); backdrop-filter: blur(6px); box-shadow: inset 0 1px 0 var(--0xtagger-inset), var(--0xtagger-shadow); }
 header { display: flex; align-items: center; gap: 4px; }
 .brand { display: flex; flex: none; margin-right: 2px; }
-/* The mark catches the light from its top corner and hangs from its point:
-   a hover swings it a few degrees, as a tag would on its string. */
-.brand svg:first-child { display: block; width: 19px; height: 19px; transform-origin: 3% 50%; filter: drop-shadow(0 1px 1.5px var(--0xtagger-accent-pulse)); transition: transform 380ms cubic-bezier(.3,1.6,.5,1); }
-.brand svg:first-child path { fill: url(#brand-sheen); }
-.brand .sheen { position: absolute; width: 0; height: 0; }
-.brand stop:first-child { stop-color: var(--0xtagger-accent-hover-ink); }
-.brand stop:last-child { stop-color: var(--0xtagger-accent); }
-@media (hover: hover) { .brand:hover svg:first-child { transform: rotate(-9deg); } }
-@media (prefers-reduced-motion: reduce) { .brand svg:first-child { transition: none; } .brand:hover svg:first-child { transform: none; } }
+.brand svg { display: block; width: 19px; height: 19px; }
 .close,.copy,.visibility { display: flex; align-items: center; justify-content: center; flex: 0 0 24px; width: 24px; height: 24px; padding: 4px; color: var(--0xtagger-muted); }
 .close svg,.copy svg,.visibility svg { width: 14px; height: 14px; }
 .copy svg { width: 13px; height: 13px; }
 .visibility[aria-checked="true"] { color: var(--0xtagger-accent); }
-/* Every small icon control gives under a press, as the page's own tag does. */
-:is(.copy,.visibility,.close) svg { transition: transform 100ms ease-out; }
-:is(.copy,.visibility,.close):active svg { transform: scale(.82); transition-duration: 70ms; }
 /* Folded to its ends on screen; the text holds all of it. */
 code { flex: 0 1 auto; min-width: 0; color: var(--0xtagger-muted); font: 500 11px/1.5 ui-monospace, monospace; white-space: nowrap; user-select: text; cursor: text; }
 .fold { display: inline-block; width: 0; overflow: hidden; vertical-align: bottom; }
@@ -100,8 +89,7 @@ header .close { margin-left: auto; }
 .popup .save { color: var(--0xtagger-on-accent); background: var(--0xtagger-accent-fill); }
 .add { display: flex; align-items: center; justify-content: center; width: 24px; height: 22px; margin: 0 0 0 4px; padding: 4px; color: var(--0xtagger-accent); }
 .add:hover { color: var(--0xtagger-accent); background: var(--0xtagger-accent-soft); }
-.add svg { width: 14px; height: 14px; transition: transform 100ms ease-out; }
-.add:active svg { transform: scale(.82); transition-duration: 70ms; }
+.add svg { width: 14px; height: 14px; }
 /* Which network the tag is for, and the way to change it. */
 .network { display: flex; flex: none; align-items: center; gap: 4px; height: 24px; align-self: flex-end; margin-bottom: 1px; padding: 0 5px 0 4px; border-radius: 6px; color: var(--0xtagger-muted); background: var(--0xtagger-soft); font: 650 10.5px/1 system-ui, sans-serif; letter-spacing: .02em; white-space: nowrap; }
 .row:not(.dirty,.fresh) .network { background: transparent; }
@@ -147,20 +135,5 @@ header .close { margin-left: auto; }
 .inline-tag:focus-visible { outline: 2px solid currentColor; outline-offset: -1px; }
 .inline-tag:is(:hover,:focus-visible) { color: var(--0xtagger-tag-glyph-hover); background: color-mix(in srgb, currentColor 9%, transparent); }
 .inline-tag:active .tag-body { fill: color-mix(in srgb, currentColor 20%, transparent); }
-@media (prefers-reduced-motion: no-preference) {
-  .inline-tag { transition: background-color 120ms ease; }
-  .inline-tag svg { transition: transform 100ms ease; }
-  .inline-tag:active svg { transform: scale(.92); }
-}
-
-/* The tick draws on rather than appearing: the whole of the confirmation is
-   over in a quarter of a second, and it is the part worth watching. */
-@keyframes tagger-draw { from { stroke-dashoffset: 14.2; } to { stroke-dashoffset: 0; } }
-.confirmed svg path { animation: tagger-draw 240ms cubic-bezier(.2,.9,.3,1) both; }
-.quiet.confirmed { color: var(--0xtagger-accent); }
-@media (prefers-reduced-motion: reduce) { .confirmed svg path { animation: none; } }
-
-/* A button held shut while it confirms is locked, not unavailable: fading it
-   is both the wrong thing to say and the reason the tick had nothing to be
-   read against — the fill under it washed out to the panel behind. */
-button.confirmed:disabled { opacity: 1; }
+.inline-tag[aria-expanded="true"] { color: var(--0xtagger-tag-glyph-hover); background: color-mix(in srgb, currentColor 12%, transparent); }
+.inline-tag[aria-expanded="true"] .tag-body { fill: color-mix(in srgb, currentColor 20%, transparent); }

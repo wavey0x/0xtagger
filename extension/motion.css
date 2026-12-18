@@ -1,0 +1,95 @@
+/* Shared by the popup, address book, and the editor and glyph shadows.
+   Press feedback is fast, a change of place takes a little longer, and
+   a confirmation has one extra beat. Nothing waits for an entrance. */
+:root, :host {
+  --0xtagger-ease: cubic-bezier(.2, .75, .25, 1);
+  --0xtagger-touch: 110ms var(--0xtagger-ease);
+  --0xtagger-move: 180ms var(--0xtagger-ease);
+  --0xtagger-done: 240ms var(--0xtagger-ease);
+}
+.quiet.confirmed { color: var(--0xtagger-accent); }
+.primary.confirmed { color: var(--0xtagger-success); }
+button.confirmed:disabled { opacity: 1; }
+
+@media (prefers-reduced-motion: no-preference) {
+  :where(button, summary, .current-book, .lookup-row, .row, .record, .book-option, .lookup-field, .segments span) {
+    transition: background-color var(--0xtagger-touch), color var(--0xtagger-touch),
+      border-color var(--0xtagger-touch), box-shadow var(--0xtagger-touch);
+  }
+  :where(button, .look-custom) svg { transition: scale var(--0xtagger-touch), rotate var(--0xtagger-move); }
+  button:enabled:active > svg { scale: .9; transition-duration: 65ms; }
+  .primary, .save { transition: scale var(--0xtagger-touch), background-color var(--0xtagger-touch); }
+  :is(.primary,.save):enabled:active { scale: .975; transition-duration: 65ms; }
+  .switch span, #location svg, #custom-color summary svg, .network > svg {
+    transition: transform var(--0xtagger-move);
+  }
+
+  /* Short travel, away from the control that opened a menu or editor. */
+  @keyframes tagger-enter {
+    from { opacity: .3; translate: 0 var(--0xtagger-from, 4px); }
+    52% { opacity: 1; }
+    to { opacity: 1; translate: 0 0; }
+  }
+  @keyframes tagger-reveal { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes tagger-forward {
+    from { opacity: .55; translate: var(--0xtagger-direction, 6px) 0; }
+    to { opacity: 1; translate: 0 0; }
+  }
+  dialog[open], .editor:not(.popup), :popover-open, #drop:not([hidden]) {
+    animation: tagger-enter var(--0xtagger-move);
+  }
+  dialog[open]::backdrop, .tip, .conflict:not([hidden]), .notice:not(:empty), .message:not(:empty),
+  .description[open] textarea, #custom-color[open] .look-custom, .foot button:not([hidden]) {
+    animation: tagger-reveal var(--0xtagger-touch);
+  }
+  #look:not([hidden]), section#server:not([hidden]), .editor.popup, #home.returning:not([hidden]) {
+    animation: tagger-forward var(--0xtagger-move);
+  }
+  #home.returning { --0xtagger-direction: -6px; }
+
+  /* The edit glyph is the one playful detail on a site. It answers the
+     person who opened it. A batch of newly detected wallets stays still. */
+  @media (hover: hover) {
+    .inline-tag:hover svg { rotate: -8deg; }
+  }
+  @keyframes tagger-stamp {
+    from { scale: .88; rotate: -8deg; }
+    58% { scale: 1.07; rotate: 2deg; }
+    to { scale: 1; rotate: 0deg; }
+  }
+  .inline-tag[aria-expanded="true"] svg { rotate: 0deg; animation: tagger-stamp var(--0xtagger-done); }
+  .inline-tag .tag-body { transition: fill var(--0xtagger-touch); }
+
+  @keyframes tagger-draw { from { stroke-dashoffset: 14.2; } to { stroke-dashoffset: 0; } }
+  @keyframes tagger-confirm {
+    from { scale: .82; box-shadow: 0 0 0 0 var(--0xtagger-success-pulse); }
+    54% { scale: 1.04; }
+    to { scale: 1; box-shadow: 0 0 0 5px transparent; }
+  }
+  .confirmed svg path, #look-swatches input:checked + span path { animation: tagger-draw var(--0xtagger-move); }
+  .mark.confirmed { animation: tagger-confirm var(--0xtagger-done); }
+  /* A slow sync gets feedback. A fast one never flashes a spinner. */
+  @keyframes tagger-sync { to { rotate: 360deg; } }
+  #refresh[aria-busy="true"] svg { animation: tagger-sync 800ms linear 170ms infinite; }
+}
+
+/* The notice stays readable even when the extra nudge is disabled. */
+.row.refused { border-color: var(--0xtagger-warning); }
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes tagger-refused {
+    0%, 100% { translate: 0 0; box-shadow: 0 0 0 0 transparent; }
+    25% { translate: -2px 0; box-shadow: 0 0 0 3px var(--0xtagger-warning-pulse); }
+    58% { translate: 1px 0; }
+  }
+  .row.refused { animation: tagger-refused var(--0xtagger-done); }
+}
+
+/* This sheet only enters extension-owned views and shadows. A preference
+   change also stops a press or a panel transition already in flight. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, dialog::backdrop {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -65,6 +65,12 @@ export async function createPageController({
   // The editor sits by the tag that opened it, which on a long row can be far
   // from where the address starts.
   const tagOf = target => (target && targets.get(target.element))?.editButton || target?.editButton;
+  const trigger = target => tagOf(target)?.shadowRoot?.querySelector('button');
+  function selectTarget(target) {
+    trigger(editorTarget)?.setAttribute('aria-expanded', 'false');
+    editorTarget = target;
+    trigger(target)?.setAttribute('aria-expanded', 'true');
+  }
   const position = (fit = false) => { if (editor) overlay.position(editorTarget?.element, fit, tagOf(editorTarget)); };
   const abort = new AbortController();
   const listen = (target, type, callback, options = {}) => target.addEventListener(type, callback, { ...options, signal: abort.signal });
@@ -172,6 +178,8 @@ export async function createPageController({
     const button = doc.createElement('button');
     button.type = 'button'; button.className = 'inline-tag';
     button.setAttribute('aria-label', 'Edit wallet tags'); button.title = 'Edit tags';
+    button.setAttribute('aria-haspopup', 'dialog');
+    button.setAttribute('aria-expanded', 'false');
     button.innerHTML = TAG_ICON;
     // Keep a suggestion's search field focused until activation. Otherwise its
     // blur handler can hide this button before the browser delivers the click.
@@ -451,7 +459,7 @@ export async function createPageController({
   function fail(reason) {
     paused = true;
     clear();
-    if (editor) { editorTarget = null; editor.detach(); }
+    if (editor) { selectTarget(null); editor.detach(); }
     setHealth({ status: 'stale' }, reason);
   }
   function probe(force = false) {
@@ -460,7 +468,7 @@ export async function createPageController({
     if (routed) {
       hiddenTags.clear();
       clear();
-      if (editor) { editorTarget = null; editor.detach(); }
+      if (editor) { selectTarget(null); editor.detach(); }
       href = nextURL.href;
       adapter = adapters.find(candidate => candidate.matches(nextURL)) || adapters.at(-1);
       if (adapter !== observed) { observed = adapter; observe(); overlay.applyStyles(adapter.styles); }
@@ -520,7 +528,7 @@ export async function createPageController({
         const live = targets.get(editorTarget.element);
         if (!live || live.address !== editorTarget.address || live.network !== editorTarget.network) {
           const hidden = editorTarget.element?.isConnected && !editorTarget.element.getClientRects().length;
-          editorTarget = null;
+          selectTarget(null);
           editor.detach(hidden ? '' : 'This row changed. Your draft still belongs to the address above.');
         }
       }
@@ -635,13 +643,13 @@ export async function createPageController({
     // from the context menu, the editor already open is simply brought back.
     if (editor && !editor.confirming && editorTarget?.address === target.address && editorTarget.network === target.network &&
         editorTarget.book === state.activeBook) {
-      editorTarget = { ...target, book: state.activeBook };
+      selectTarget({ ...target, book: state.activeBook });
       if (!toggle || !(await editor.leave(trusted))) { position(true); editor?.focus(); }
       return;
     }
     if (editor && !(await editor.leave(trusted))) { position(true); return; }
     if (editor) return;
-    editorTarget = { ...target, book: state.activeBook };
+    selectTarget({ ...target, book: state.activeBook });
     // About to edit is the moment a stale copy becomes a conflict, so this is
     // worth an ask. It is conditional and rate limited in the worker.
     resume();
@@ -684,15 +692,14 @@ export async function createPageController({
       onLayout: position,
       close: () => {
         editor = null;
-        editorTarget = null;
+        const opener = trigger(editorTarget);
+        selectTarget(null);
         overlay.hide();
         // Focus goes back to the tag only if it was still in the editor: a
         // click away that saved first has already put it somewhere else.
         const holder = doc.activeElement;
         const stray = !holder || holder === doc.body || holder.matches?.(`[${UI_ATTRIBUTE}]`) || holder.closest?.(`[${UI_ATTRIBUTE}]`);
-        if (stray && target.element?.isConnected && targets.has(target.element)) {
-          target.element.focus({ preventScroll: true });
-        }
+        if (stray && opener?.isConnected) opener.focus({ preventScroll: true });
       },
     });
     position();

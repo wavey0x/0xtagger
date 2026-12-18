@@ -13,29 +13,15 @@ const element = (tag, text, attrs = {}) => {
 
 export async function editorStyles(root) {
   const sheet = new CSSStyleSheet();
-  const styles = await Promise.all(['colors.css', 'editor.css'].map(async file =>
+  const styles = await Promise.all(['colors.css', 'editor.css', 'motion.css'].map(async file =>
     (await fetch(new URL(file, import.meta.url))).text()));
   sheet.replaceSync(styles.join('\n'));
   root.adoptedStyleSheets = [sheet];
 }
 
-// The confirmation's opposite number, in the same vocabulary: a nudge and a
-// ring in the colour the notice is written in, with no overshoot and nothing
-// to celebrate. A line of small print in the corner of a panel is easy to miss
-// after ten seconds of waiting; the button that was pressed is not.
-const RING = '0 0 0 3px var(--0xtagger-warning-pulse)';
-const REFUSED = [
-  { transform: 'translateX(0)', boxShadow: '0 0 0 0 transparent' },
-  { transform: 'translateX(-3px)', boxShadow: RING, offset: .22 },
-  { transform: 'translateX(3px)', offset: .52 },
-  { transform: 'translateX(-1px)', offset: .78 },
-  { transform: 'translateX(0)', boxShadow: '0 0 0 0 transparent' },
-];
-// Where movement is unwelcome the ring alone says it, and says it where the
-// eye already is.
-const REFUSED_STILL = [
-  { boxShadow: '0 0 0 0 transparent' }, { boxShadow: RING, offset: .3 }, { boxShadow: '0 0 0 0 transparent' },
-];
+// A short acknowledgement for explicit saves. Changing wallets and entering
+// the next name both go straight through once the write succeeds.
+const ACKNOWLEDGE_MS = 280;
 
 // Shared by the page popover and book. The draft never follows a recycled row.
 //
@@ -94,11 +80,12 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   const edited = () => (!untouched() && all().some(pending)) || descriptionDirty();
   let phase = 'idle';
   let closed = false;
+  let confirmation;
   let activeState = state;
   let pageNotice = '';
 
   const panel = element(modal ? 'dialog' : 'section', undefined, { class: 'editor', role: 'dialog', 'aria-label': 'Edit wallet tags' });
-  panel.innerHTML = `<header><span class="brand" role="img" aria-label="0xtagger">${EDITOR_MARK}<svg class="sheen" aria-hidden="true"><linearGradient id="brand-sheen" x1="0" y1="0" x2="1" y2="1"><stop offset="0"/><stop offset="1"/></linearGradient></svg></span><code></code><button type="button" class="quiet copy" aria-label="Copy">${COPY_ICON}</button><span class="source"></span>${visibility ? '<div class="visibility-group"><button type="button" class="quiet visibility" role="switch" aria-label="Show my tags for this address" aria-checked="true"></button></div>' : `<button type="button" class="quiet close" aria-label="Close editor" title="Close">${CLOSE_ICON}</button>`}</header>
+  panel.innerHTML = `<header><span class="brand" role="img" aria-label="0xtagger">${EDITOR_MARK}</span><code></code><button type="button" class="quiet copy" aria-label="Copy">${COPY_ICON}</button><span class="source"></span>${visibility ? '<div class="visibility-group"><button type="button" class="quiet visibility" role="switch" aria-label="Show my tags for this address" aria-checked="true"></button></div>' : `<button type="button" class="quiet close" aria-label="Close editor" title="Close">${CLOSE_ICON}</button>`}</header>
     <div class="lines"></div><div class="foot"><button type="button" class="quiet add" aria-label="Add tag" title="Add tag">${PLUS_ICON}</button><button type="button" class="quiet discard" title="Leave without saving (Esc)" hidden>Cancel</button></div>${descriptions ? `<details class="description"><summary></summary><textarea maxlength="${MAX_DESCRIPTION_LENGTH}" autocomplete="off" data-bwignore="true"></textarea></details>` : ''}<div class="networks" role="listbox" aria-label="Save for" popover="manual"></div>
     <p class="notice" role="status"></p><div class="conflict" hidden></div>
     <div class="extras">${modal && own ? '<button type="button" class="quiet clear">Remove tags</button>' : ''}</div>`;
@@ -156,7 +143,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   async function leave(trusted) {
     if (phase !== 'idle' || !edited()) { finish(); return true; }
     if (!trusted) return false;
-    await commit(all().filter(pending));
+    await commit(all().filter(pending), { leaving: true });
     return closed;
   }
   // Dismiss before the browser focuses the clicked website control. The
@@ -183,6 +170,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   function finish() {
     if (!closed) {
       closed = true;
+      clearTimeout(confirmation);
       panel.ownerDocument.removeEventListener('pointerdown', outside, true);
       frame.removeEventListener('blur', blurred);
       wraps.disconnect();
@@ -393,6 +381,8 @@ export function createEditor(container, { address, scope: opened = 'global', sta
       input.oninput = () => {
         if (/[\r\n]/.test(input.value)) { const at = input.selectionStart; input.value = input.value.replace(/[\r\n]/g, ' '); input.setSelectionRange(at, at); }
         item.tag = input.value;
+        row.classList.remove('refused');
+        if (row.classList.contains('saved')) clearConfirmation(row);
         showLine(item, row); if (item === fresh) attribution(); updateControls();
       };
       // Order is priority: within one network, the first is the one a page
@@ -505,8 +495,18 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     if (chosen.includes(fresh) && fresh.tag.trim()) { lines.push(line(fresh.tag.trim(), fresh.scope)); fresh = blank(); }
     adding = false;
   }
+  function confirmRow(row) {
+    const tick = row.querySelector('.mark');
+    tick.innerHTML = COPIED_ICON;
+    tick.classList.add('confirmed');
+    row.classList.add('saved');
+  }
+  function clearConfirmation(row) {
+    row.classList.remove('saved');
+    row.querySelector('.mark').classList.remove('confirmed');
+  }
   let retry = null;
-  async function commit(chosen, { next = false } = {}) {
+  async function commit(chosen, { next = false, leaving = false } = {}) {
     if (closed || activeState.readOnly || phase !== 'idle' || activeState.activeBook !== book || (!chosen.length && !descriptionDirty())) return;
     let writes;
     try { writes = plan(chosen).map(entry => ({ ...entry, tags: normalizeTags(entry.tags) })); }
@@ -514,6 +514,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     retry = () => commit(chosen);
     const rows = chosen.map(item => rowOf(item)).filter(Boolean);
     phase = 'saving';
+    for (const row of rows) row.classList.remove('refused');
     guard();
     let at = null;
     try {
@@ -529,45 +530,28 @@ export function createEditor(container, { address, scope: opened = 'global', sta
       if (closed) return;
       if (writes.some(entry => entry.scope === opened)) description = known(opened).description || '';
       settle(chosen, writes);
+      if (leaving) { finish(); return; }
+      if (next || all().some(pending)) {
+        if (next) { adding = true; fresh.scope = next; }
+        phase = 'idle';
+        renderLines(next ? lines.length : null);
+        guard();
+        if (next) {
+          const added = rowOf(lines.at(-1));
+          confirmRow(added);
+          confirmation = setTimeout(() => clearConfirmation(added), ACKNOWLEDGE_MS);
+        }
+        return;
+      }
       phase = 'saved';
       guard();
-      // Confirm the write first; a small local animation never determines
-      // whether a save succeeded. Each saved line's tick draws itself on in
-      // green while a ring leaves it. Brief enough to be over before anyone waits.
-      const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-      await Promise.all(rows.map(row => {
-        const tick = row.querySelector('.mark');
-        tick.innerHTML = COPIED_ICON;
-        tick.classList.add('confirmed');
-        row.classList.add('saved');
-        return tick.animate(still ? [{ opacity: 1 }, { opacity: 1 }] : [
-          { transform: 'scale(.6)', opacity: 0, boxShadow: '0 0 0 0 var(--0xtagger-success-pulse, transparent)' },
-          { transform: 'scale(1.12)', opacity: 1, offset: .45 },
-          { transform: 'scale(1)', opacity: 1, boxShadow: '0 0 0 7px transparent' },
-        ], { duration: 320, easing: 'cubic-bezier(.2,.9,.3,1)' }).finished.catch(() => {});
-      }));
-      if (!still) await new Promise(resolve => setTimeout(resolve, 140));
-      // A tag added with "+" and saved with Enter opens the next blank line, on
-      // the same network, so several can be added in a row; Enter on that
-      // blank closes.
-      // Otherwise nothing left to save closes the editor, and anything still
-      // waiting keeps it open.
-      if (next) { adding = true; fresh.scope = next; }
-      else if (!all().some(pending)) { finish(); return; }
-      phase = 'idle';
-      renderLines(next ? lines.length : null);
-      guard();
+      for (const row of rows) confirmRow(row);
+      confirmation = setTimeout(finish, ACKNOWLEDGE_MS);
     } catch (error) {
       if (closed) return;
       phase = 'idle';
       get('.notice').textContent = error.message;
-      // A book that answered with something else puts its own panel on screen,
-      // which is answer enough; anything else is said by the notice and by the
-      // lines that were not saved.
-      if (error.status !== 409) {
-        for (const row of rows) row.animate(matchMedia('(prefers-reduced-motion: reduce)').matches ? REFUSED_STILL : REFUSED,
-          { duration: 300, easing: 'ease-out' });
-      }
+      if (error.status !== 409) for (const row of rows) row.classList.add('refused');
       // A refusal only ever means the book now says something else for one
       // network. Show what it says and offer the two answers, each one click.
       if (error.status === 409 && at) {

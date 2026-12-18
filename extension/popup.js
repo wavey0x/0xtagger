@@ -54,6 +54,7 @@ async function edit(address, scope) {
         editor = null;
         shadow.replaceChildren();
         $('#editor-host').hidden = true;
+        $('#home').classList.add('returning');
         $('#home').hidden = false;
         renderFinder();
         $('#lookup').focus();
@@ -272,7 +273,11 @@ function renderFinder() {
 }
 const setup = connectForm({ container: $('#server'), state: () => state, created: render,
   busy: value => { busy = value; render(); }, error: tell,
-  visible: open => { $('#home').hidden = open; tell(''); },
+  visible: open => {
+    if (!open) $('#home').classList.add('returning');
+    $('#home').hidden = open;
+    tell('');
+  },
 });
 const picker = bookPicker({
   connect: () => setup.open(),
