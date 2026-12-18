@@ -51,6 +51,15 @@ test('switching addresses saves the draft first; Escape abandons one; ranking an
   expect(await page.evaluate(() => window.saves.at(-1))).toMatchObject({ address, scope: 'global', tags: ['Operations desk', 'Treasury'], version: 'one' });
 });
 
+test('a pasted tag can use all 80 Unicode characters without silently losing its end', async ({ page }) => {
+  await start(page);
+  await edit(page).click();
+  const name = '🌱'.repeat(78) + '基金';
+  await input(page).fill(name);
+  await input(page).press('Enter');
+  await expect.poll(() => page.evaluate(() => window.saves[0]?.tags)).toEqual([name, 'Operations']);
+});
+
 // An address can be a different contract on another chain, so each tag
 // carries the network it is for. A network's own tags show as their own lines,
 // and moving a tag to another network writes both lists.

@@ -709,9 +709,11 @@ export async function createPageController({
     const element = event.composedPath().find(node => targets.has(node));
     contextTarget = targets.get(element);
   });
-  // Only independently scrolling panels need a correction. The page itself
-  // scrolls the absolute editor in the same browser frame as its address.
-  listen(doc, 'scroll', event => { if (event.target !== doc) position(); }, { capture: true, passive: true });
+  listen(doc, 'scroll', trackScroll, { capture: true, passive: true });
+  if (win.visualViewport) {
+    listen(win.visualViewport, 'scroll', trackScroll, { passive: true });
+    listen(win.visualViewport, 'resize', () => position(true), { passive: true });
+  }
   listen(win, 'resize', () => {
     position(true);
     // CSS breakpoints can move a display between a grid and an inline row.

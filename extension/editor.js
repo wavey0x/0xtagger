@@ -1,4 +1,4 @@
-import { findRecord, MAX_DESCRIPTION_LENGTH, MAX_TAG_LENGTH, matchesDraft, normalizeDescription, normalizeTags, sameTags, sourceName, usableName } from './shared.js';
+import { findRecord, MAX_DESCRIPTION_LENGTH, matchesDraft, normalizeDescription, normalizeTags, sameTags, sourceName, usableName } from './shared.js';
 import { reorderTags } from './reorder.js';
 import { checksumAddress } from './checksum.js';
 import { chainLogos } from './vendor/chain-logos.js';
@@ -98,7 +98,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     <div class="fields">
       <div class="lines"></div>
       <div class="extras">
-        ${descriptions ? `<details class="description"><summary></summary><textarea maxlength="${MAX_DESCRIPTION_LENGTH}" autocomplete="off" data-bwignore="true"></textarea></details>` : ''}
+        ${descriptions ? `<details class="description"><summary></summary><textarea autocomplete="off" data-bwignore="true"></textarea></details>` : ''}
         ${modal && own ? '<button type="button" class="quiet clear">Remove tags</button>' : ''}
       </div>
     </div>
@@ -120,9 +120,19 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     const input = get('.description textarea');
     input.setAttribute('aria-label', `Description for ${scopeName(opened)}`);
     get('.description').open = Boolean(description);
-    input.oninput = () => { description = input.value; showDescription(); updateActions(); };
+    input.oninput = event => {
+      // Cap the inserted portion, preserving the text after the caret.
+      // Count characters like the book does, including supplementary ones.
+      if (!event.isComposing && input.value.length > MAX_DESCRIPTION_LENGTH) {
+        const end = input.selectionStart;
+        const prefix = [...input.value.slice(0, end)];
+        const room = MAX_DESCRIPTION_LENGTH - [...input.value.slice(end)].length;
+        if (prefix.length > room) input.setRangeText('', prefix.slice(0, Math.max(0, room)).join('').length, end, 'end');
+      }
+      description = input.value; showDescription(); updateActions();
+    };
     input.onkeydown = event => {
-      if (event.isTrusted && event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); commit(all().filter(pending)); }
+      if (!event.isComposing && event.isTrusted && event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); commit(all().filter(pending)); }
     };
   }
   function showDescription() {
@@ -448,7 +458,9 @@ export function createEditor(container, { address, scope: opened = 'global', sta
       const row = element('div', undefined, { class: item === fresh ? 'row fresh' : 'row' });
       // A tag is one line of text, but a long one wraps so the whole name is
       // always in view; Enter saves, so it never holds a line break.
-      const input = element('textarea', undefined, { rows: 1, name: `0xtagger-tag-${index + 1}`, maxlength: MAX_TAG_LENGTH, 'aria-label': `Tag ${index + 1}`, 'aria-multiline': 'false', autocomplete: 'off', 'data-bwignore': 'true', spellcheck: 'false' });
+      // Validate length in code points on save. HTML maxlength counts
+      // UTF-16 units and cuts a pasted emoji label short without warning.
+      const input = element('textarea', undefined, { rows: 1, name: `0xtagger-tag-${index + 1}`, 'aria-label': `Tag ${index + 1}`, 'aria-multiline': 'false', autocomplete: 'off', 'data-bwignore': 'true', spellcheck: 'false' });
       if (item === fresh) input.placeholder = lines.length ? 'Add a tag' : 'Name this address';
       input.value = item.tag;
       // A pasted line break becomes a space, in place, so the caret stays put.
@@ -648,10 +660,11 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     }
   }
   panel.addEventListener('keydown', event => {
+    if (event.isComposing) return;
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(); }
     // Enter saves every line with something to save, from a tag or from the
     // control that just marked one for removal; with nothing waiting, it closes.
-    if (event.isTrusted && event.key === 'Enter' && event.target.matches('.row textarea, .remove') && !event.isComposing) {
+    if (event.isTrusted && event.key === 'Enter' && event.target.matches('.row textarea, .removed .remove')) {
       event.preventDefault(); event.stopPropagation();
       const waiting = all().filter(pending);
       // After "+", Enter keeps adding; naming a new address is usually one tag.

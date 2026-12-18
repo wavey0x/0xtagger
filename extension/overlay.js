@@ -80,7 +80,7 @@ export async function createOverlay(doc, win) {
   const siteStyles = doc.createElement('style');
   siteStyles.setAttribute(UI_ATTRIBUTE, '');
   (doc.head || doc.documentElement).append(siteStyles);
-  let anchor = null;
+  let above = null;
 
   return {
     box, shadow,
@@ -95,44 +95,37 @@ export async function createOverlay(doc, win) {
       return read;
     },
     show() {
-      box.style.position = 'fixed';
       box.style.display = 'block';
       box.style.left = '10px';
       box.style.top = '10px';
-      anchor = null;
+      above = null;
     },
     hide() {
       box.replaceChildren();
       box.style.display = 'none';
     },
-    // Keep the editor beside `element`, or merely on screen once its row is gone.
+    // Work in viewport coordinates for ordinary rows, sticky headings
+    // and nested scrollers alike. Hold the chosen side during a scroll so
+    // the field never jumps across its anchor. Keep a detached draft in view.
     position(element, fit = false, tag = null) {
       const size = box.getBoundingClientRect();
-      if (!element?.isConnected) {
-        box.style.position = 'fixed';
-        box.style.left = `${Math.max(10, Math.min(win.innerWidth - size.width - 10, size.left))}px`;
-        box.style.top = `${Math.max(10, Math.min(win.innerHeight - size.height - 10, size.top))}px`;
-        anchor = null;
-        return;
-      }
-      const rect = element.getBoundingClientRect();
-      const next = { left: rect.left + win.scrollX, bottom: rect.bottom + win.scrollY, width: size.width, height: size.height };
-      box.style.position = 'absolute';
-      if (fit || !anchor || size.width !== anchor.width || size.height !== anchor.height) {
-        // It hangs from the tag's left, just below it: close to where the eye
-        // already is, while the tags of the rows below stay clear to click.
-        // With no room on that side it starts where the address does.
-        const beside = tag?.isConnected ? tag.getBoundingClientRect().left - 4 - size.width : -1;
-        box.style.left = `${win.scrollX + Math.max(10, Math.min(win.innerWidth - size.width - 10, beside >= rect.left ? beside : rect.left))}px`;
+      const view = win.visualViewport;
+      const left = view?.offsetLeft || 0, top = view?.offsetTop || 0;
+      const right = left + (view?.width || doc.documentElement.clientWidth);
+      const bottom = top + (view?.height || win.innerHeight);
+      const rect = element?.isConnected && element.getBoundingClientRect();
+      let x = size.left, y = size.top;
+      if (rect && (rect.width || rect.height)) {
+        const beside = tag?.isConnected ? tag.getBoundingClientRect().left - 4 - size.width : -Infinity;
+        x = Math.max(rect.left, beside);
         const below = rect.bottom + 8;
-        box.style.top = `${win.scrollY + Math.max(10, Math.min(win.innerHeight - size.height - 10, below + size.height < win.innerHeight ? below : rect.top - size.height - 8))}px`;
-      } else {
-        // Follow layout shifts and inner scrollers without changing the chosen gap
-        // or side. Ordinary page scrolling is handled entirely by the browser.
-        box.style.left = `${parseFloat(box.style.left) + next.left - anchor.left}px`;
-        box.style.top = `${parseFloat(box.style.top) + next.bottom - anchor.bottom}px`;
-      }
-      anchor = next;
+        if (fit || above === null) above = below + size.height > bottom - 10 && rect.top - top > bottom - rect.bottom;
+        y = above ? rect.top - size.height - 8 : below;
+      } else above = null;
+      const nextX = `${Math.max(left + 10, Math.min(right - size.width - 10, x))}px`;
+      const nextY = `${Math.max(top + 10, Math.min(bottom - size.height - 10, y))}px`;
+      if (box.style.left !== nextX) box.style.left = nextX;
+      if (box.style.top !== nextY) box.style.top = nextY;
     },
     destroy() {
       host.remove();
