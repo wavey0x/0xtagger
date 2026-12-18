@@ -4,11 +4,12 @@ import { applyChange, indexBook, parseAddress, query, recordKey, normalizeScope,
 import { createEditor } from './editor.js';
 import { createOverlay } from './overlay.js';
 import { TAG_ICON } from './icons.js';
-import { lookCSS, normalizeLook } from './look.js';
+import { tagAppearance, normalizeLook } from './look.js';
 import { checksumAddress } from './checksum.js';
 
 const ADDRESS = 'data-0xtagger-address';
 const TAG = 'data-0xtagger-tag';
+const ON = 'data-0xtagger-on';
 const CLIP = 'data-0xtagger-clip';
 const TEXT = 'data-0xtagger-text';
 const ANCHOR = 'data-0xtagger-anchor';
@@ -43,7 +44,7 @@ export async function createPageController({
   let book = indexBook(state.records);
   let adapter;
   let observed;
-  let surface;
+  let appearance;
   let health = { status: 'waiting' };
   let href = '';
   let stopped = false;
@@ -75,33 +76,31 @@ export async function createPageController({
   const abort = new AbortController();
   const listen = (target, type, callback, options = {}) => target.addEventListener(type, callback, { ...options, signal: abort.signal });
 
-  // Each shadow host needs the surface marked on it. The editor's stylesheet
-  // resets the host with `all: initial`, and in a real page the palette does
-  // not reach past that, so an unmarked host renders in light colours whatever
-  // the website's own surface is.
-  function markSurface(element) {
-    element.toggleAttribute('data-dark', surface === 'dark');
-    markLook(element);
+  function markSurface(target) {
+    const mode = appearance.on(target.level);
+    const shown = shownOn(target);
+    if (shown.getAttribute(ON) !== mode) shown.setAttribute(ON, mode);
+    const slot = target.editButton;
+    if (slot) {
+      if (slot.getAttribute(ON) !== mode) slot.setAttribute(ON, mode);
+      slot.toggleAttribute('data-dark', target.level < .179);
+      markLook(slot);
+    }
   }
   function markLook(element) {
     if (element.getAttribute(STYLE) !== look.style) element.setAttribute(STYLE, look.style);
     if (element.getAttribute(WEIGHT) !== look.weight) element.setAttribute(WEIGHT, look.weight);
     element.toggleAttribute(PAINT, look.color === 'rainbow');
   }
-  // A colour's variables are written once and read everywhere: by the page
-  // through one style element of ours, and by every glyph through one sheet
-  // their shadow roots share, so a change repaints them all at once.
-  const lookStyle = doc.createElement('style');
-  lookStyle.setAttribute(UI_ATTRIBUTE, '');
-  (doc.head || doc.documentElement).append(lookStyle);
   const lookSheet = new win.CSSStyleSheet();
-  overlay.shadow.adoptedStyleSheets = [...overlay.shadow.adoptedStyleSheets, lookSheet];
+  doc.adoptedStyleSheets.push(lookSheet);
+  overlay.shadow.adoptedStyleSheets.push(lookSheet);
   function setLook(next) {
     look = normalizeLook(next);
-    const css = lookCSS(look);
-    if (lookStyle.textContent !== css) { lookStyle.textContent = css; lookSheet.replaceSync(css); }
+    appearance = tagAppearance(look);
+    lookSheet.replaceSync(appearance.css);
     markLook(doc.documentElement);
-    for (const target of targets.values()) if (target.editButton) markLook(target.editButton);
+    for (const target of targets.values()) markSurface(target);
   }
   setLook(look);
   function row(parent) {
@@ -182,7 +181,6 @@ export async function createPageController({
     const slot = doc.createElement('span');
     slot.setAttribute(UI_ATTRIBUTE, '');
     slot.setAttribute('data-0xtagger-edit', '');
-    markSurface(slot);
     slot.style.cssText = 'all:initial;display:inline-flex;vertical-align:middle;flex-shrink:0;width:20px;height:20px;margin-inline-start:3px;font-size:14px;';
     const root = slot.attachShadow({ mode: 'open' });
     root.adoptedStyleSheets = overlay.shadow.adoptedStyleSheets;
@@ -252,7 +250,7 @@ export async function createPageController({
   }
   function restore(box) {
     if (!box) return;
-    for (const name of [TAG, SHORT, CLIP, TEXT]) box.removeAttribute(name);
+    for (const name of [TAG, SHORT, CLIP, TEXT, ON]) box.removeAttribute(name);
     if (box.style.getPropertyValue('--0xtagger-size')) {
       box.style.removeProperty('--0xtagger-size');
       if (!box.style.length) box.removeAttribute('style');
@@ -284,7 +282,7 @@ export async function createPageController({
   // Measure a whole batch before touching the DOM. Reading display or overflow
   // after inserting each glyph forces the browser to lay out a long table once
   // per row. Only clipping depends on the adapter's *annotated* styles.
-  function prepare(target) {
+  function prepare(target, read) {
     const tag = target.naming !== false && !hiddenTags.has(recordKey(target.address, target.network)) &&
       recordFor(target)?.tags[0];
     const separate = tag && target.nameBefore?.isConnected;
@@ -294,11 +292,13 @@ export async function createPageController({
     const trailer = tag && adapter.subject && target.element.matches(adapter.subject)
       ? abbreviate(checksumAddress(target.address)) : null;
     const shown = shownOn(target);
+    target.level = read(separate ? target.nameBefore : shown);
     const size = trailer && !shown.style.getPropertyValue('--0xtagger-size') && win.getComputedStyle(shown).fontSize;
     return { target, tag, separate, place, trailer, size };
   }
   function paint(items) {
-    const batch = Array.from(items, prepare);
+    const read = overlay.surfaces(editorTarget?.element);
+    const batch = Array.from(items, target => prepare(target, read));
     for (const item of batch) annotate(item);
     // A clipping box's own ellipsis has zero font size. Give the name its
     // own ellipsis there, leaving names clipped by an ancestor inline.
@@ -345,6 +345,7 @@ export async function createPageController({
     } else placeButton(target, place);
     const shown = shownOn(target);
     if (shown !== target.element) restore(target.element);
+    markSurface(target);
     shown.toggleAttribute(TEXT, Boolean(adapter.textOnly && (tag || target.editButton)));
     const button = target.editButton?.shadowRoot.querySelector('button');
     if (button) {
@@ -423,8 +424,8 @@ export async function createPageController({
       if (!claims.has(element)) remove(element);
     }
     const tree = root.getRootNode();
-    if (claims.size && components.has(tree) && !tree.adoptedStyleSheets.includes(pageSheet)) {
-      tree.adoptedStyleSheets.push(pageSheet);
+    if (claims.size && components.has(tree)) {
+      for (const sheet of [pageSheet, lookSheet]) if (!tree.adoptedStyleSheets.includes(sheet)) tree.adoptedStyleSheets.push(sheet);
     }
     for (const [element, target] of claims) {
       const previous = targets.get(element);
@@ -520,11 +521,7 @@ export async function createPageController({
     const began = win.performance.now();
     try {
       if (!probe(force)) { dirty.clear(); return; }
-      const nextSurface = overlay.theme();
-      if (nextSurface !== surface) {
-        surface = nextSurface;
-        for (const target of targets.values()) if (target.editButton) markSurface(target.editButton);
-      }
+      if (!doc.adoptedStyleSheets.includes(lookSheet)) doc.adoptedStyleSheets.push(lookSheet);
       const roots = new Set(dirty);
       dirty.clear();
       // Drop branches an ancestor branch already covers. Walking up to a dirty
@@ -586,7 +583,7 @@ export async function createPageController({
       const existing = element.closest(`[${ADDRESS}]`);
       // Hover styling and tooltip text do not change a verified wallet identity.
       const presentation = change.type === 'attributes' &&
-        (['class', 'style', 'hidden'].includes(change.attributeName) ||
+        (PRESENTATION.includes(change.attributeName) ||
          ['title', 'aria-label'].includes(change.attributeName) &&
          (!parseAddress(element.getAttribute(change.attributeName)) || parseAddress(element.getAttribute(change.attributeName)) === targets.get(existing)?.address));
       // A framework repainting a live panel writes the same text back into the
@@ -616,7 +613,8 @@ export async function createPageController({
   }
   // Links and presentation always matter; the active adapter adds the
   // attributes its own site keeps address evidence in.
-  const WATCHED = ['href', 'class', 'hidden', 'style', 'contenteditable', 'inert', 'role'];
+  const PRESENTATION = ['class', 'hidden', 'style', 'data-theme', 'data-color-scheme', 'data-mode', 'data-dark', 'dark'];
+  const WATCHED = ['href', 'contenteditable', 'inert', 'role', ...PRESENTATION];
   const observer = new MutationObserver(handleChanges);
   function observe(tree = doc.documentElement, watcher = observer) {
     watcher.observe(tree, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true,
@@ -648,8 +646,10 @@ export async function createPageController({
     components.delete(tree);
     tree.removeEventListener('scroll', trackScroll, true);
     tree.removeEventListener('slotchange', trackSlot);
-    const index = tree.adoptedStyleSheets.indexOf(pageSheet);
-    if (index >= 0) tree.adoptedStyleSheets.splice(index, 1);
+    for (const sheet of [pageSheet, lookSheet]) {
+      const index = tree.adoptedStyleSheets.indexOf(sheet);
+      if (index >= 0) tree.adoptedStyleSheets.splice(index, 1);
+    }
   }
   observe();
 
@@ -671,7 +671,7 @@ export async function createPageController({
     // worth an ask. It is conditional and rate limited in the worker.
     resume();
     overlay.show();
-    overlay.theme();
+    overlay.surfaces(target.element);
     const book = state.activeBook;
     const key = recordKey(target.address, target.network);
     const visibility = () => {
@@ -736,6 +736,9 @@ export async function createPageController({
   }, { passive: true });
   // A system scheme change can repaint a website without touching its DOM, so
   // nothing else would tell us the surface our tags sit on has moved.
+  listen(doc, 'transitionend', event => {
+    if (event.propertyName === 'background-color' && !event.target.closest(UI)) schedule(event.target);
+  });
   listen(win.matchMedia('(prefers-color-scheme: dark)'), 'change', () => schedule());
   listen(win, 'popstate', () => schedule());
   listen(win, 'hashchange', () => schedule());
@@ -781,7 +784,8 @@ export async function createPageController({
     observer.disconnect(); abort.abort(); watchers.clear(); clear();
     if (editor) editor.close();
     overlay.destroy();
-    lookStyle.remove();
+    const index = doc.adoptedStyleSheets.indexOf(lookSheet);
+    if (index >= 0) doc.adoptedStyleSheets.splice(index, 1);
     for (const name of [STYLE, WEIGHT, PAINT]) doc.documentElement.removeAttribute(name);
   }
   dirty.add(doc);

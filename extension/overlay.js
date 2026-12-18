@@ -1,5 +1,48 @@
 import { editorStyles } from './editor.js';
+import { brightness } from './colors.js';
 import { UI_ATTRIBUTE } from './shared.js';
+
+// A website can put a dark sidebar on a light page, or the reverse. Composite
+// each solid background over its ancestors once per paint batch. Observe the
+// composed tree so that slotted content sees the card it actually sits on.
+function surfaces(doc, win) {
+  const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
+  const dark = scheme.includes('dark') && (!scheme.includes('light') ||
+    win.matchMedia('(prefers-color-scheme: dark)').matches);
+  const canvas = dark ? [18, 18, 18] : [255, 255, 255];
+  const cache = new WeakMap(), colors = new Map();
+  let context;
+  function channels(css) {
+    if (colors.has(css)) return colors.get(css);
+    let rgba;
+    if (css.startsWith('rgb')) rgba = css.match(/[\d.]+/g).map(Number);
+    else {
+      // Let the browser convert OKLCH, Display P3 and other CSS colour spaces
+      // to sRGB. This swatch contains just the computed colour, no site pixels.
+      context ??= new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = css;
+      context.fillRect(0, 0, 1, 1);
+      const [r, g, b, a] = context.getImageData(0, 0, 1, 1).data;
+      rgba = [r, g, b, a / 255];
+    }
+    colors.set(css, rgba);
+    return rgba;
+  }
+  function background(node) {
+    if (!node) return canvas;
+    if (cache.has(node)) return cache.get(node);
+    const [r, g, b, alpha = 1] = channels(win.getComputedStyle(node).backgroundColor);
+    let result = [r, g, b];
+    if (alpha < 1) {
+      const base = background(node.assignedSlot || node.parentElement || node.getRootNode().host);
+      result = alpha === 0 ? base : result.map((channel, i) => channel * alpha + base[i] * (1 - alpha));
+    }
+    cache.set(node, result);
+    return result;
+  }
+  return node => brightness(background(node || doc.body || doc.documentElement));
+}
 
 // Everything 0xtagger draws on a website, and where it sits. One UI root outside
 // website-owned component trees; shadow DOM isolates our styles from the site's.
@@ -34,31 +77,14 @@ export async function createOverlay(doc, win) {
   return {
     box, shadow,
     applyStyles(css) { siteStyles.textContent = css || ''; },
-    // Read the website's own surface: annotations sit on its pages, so they
-    // follow its background rather than the operating system. A page paints its
-    // background on either element and often leaves the other transparent, so
-    // compose body over html over the canvas the browser would otherwise show.
-    theme() {
-      const scheme = win.getComputedStyle(doc.documentElement).colorScheme;
-      // `light dark` says a page supports both, not that it is dark. A page that
-      // says nothing keeps a light canvas however the system is set.
-      const canvasDark = scheme.includes('dark') &&
-        (scheme.includes('only') || win.matchMedia('(prefers-color-scheme: dark)').matches);
-      const layer = element => {
-        const parts = win.getComputedStyle(element).backgroundColor.match(/[\d.]+/g)?.map(Number);
-        return parts ? { r: parts[0], g: parts[1], b: parts[2], a: parts[3] ?? 1 } : null;
-      };
-      const over = (top, bottom) => !top || !top.a ? bottom : top.a >= 1 ? top : {
-        r: top.r * top.a + bottom.r * (1 - top.a),
-        g: top.g * top.a + bottom.g * (1 - top.a),
-        b: top.b * top.a + bottom.b * (1 - top.a), a: 1,
-      };
-      const canvas = canvasDark ? { r: 18, g: 18, b: 18, a: 1 } : { r: 255, g: 255, b: 255, a: 1 };
-      const backdrop = over(layer(doc.body), over(layer(doc.documentElement), canvas));
-      const dark = backdrop.r * .2126 + backdrop.g * .7152 + backdrop.b * .0722 < 110;
-      doc.documentElement.setAttribute('data-0xtagger-surface', dark ? 'dark' : 'light');
-      host.toggleAttribute('data-dark', dark);
-      return dark ? 'dark' : 'light';
+    surfaces(near) {
+      const read = surfaces(doc, win);
+      const mode = read() < .179 ? 'dark' : 'light';
+      if (doc.documentElement.getAttribute('data-0xtagger-surface') !== mode) {
+        doc.documentElement.setAttribute('data-0xtagger-surface', mode);
+      }
+      host.toggleAttribute('data-dark', near?.isConnected ? read(near) < .179 : mode === 'dark');
+      return read;
     },
     show() {
       box.style.position = 'fixed';

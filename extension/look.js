@@ -1,4 +1,4 @@
-import { DEFAULT_TAG_COLOR, TAG_COLORS, isTagColor, tagPalette } from './colors.js';
+import { DEFAULT_TAG_COLOR, TAG_COLORS, isTagColor, luminance, tagPalette } from './colors.js';
 
 // How tags look on websites, as three separate choices: the style a name is
 // set in, its colour, and how heavily it is set. Any colour goes with any style.
@@ -21,20 +21,23 @@ const variables = set => Object.entries({ tag: set.tag, 'tag-hover': set.tagHove
   'tag-glyph-hover': set.glyphHover, 'tag-glow': set.glow, 'tag-mark': set.mark, 'tag-paint': set.paint })
   .map(([name, value]) => `  --0xtagger-${name}: ${value};`).join('\n');
 
-// The colour variables for one choice, for a page and for the glyphs' shadow
-// roots alike. Laid after colors.css, with the same selectors, so they win.
-export function lookCSS(look) {
+// One sheet for the page, every open component, and the buttons' own shadows.
+// The site can have several backgrounds in view at once. On a middle grey or
+// a saturated badge where neither chosen shade reads, use high-contrast ink.
+export function tagAppearance(look) {
   const { light, dark } = tagPalette(normalizeLook(look).color);
-  return `:root, :host {
-${variables(light)}
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-0xtagger-surface="light"]) {
-${variables(dark)}
-  }
-}
-:root[data-0xtagger-surface="dark"], :host([data-dark]) {
-${variables(dark)}
-}
-`;
+  const inks = set => [set.tag, set.tagHover, set.glyph, set.glyphHover].map(luminance);
+  const minLight = 4.5 * (Math.max(...inks(light)) + .05) - .05;
+  const maxDark = (Math.min(...inks(dark)) + .05) / 4.5 - .05;
+  const solid = ink => ({ tag: ink, tagHover: ink, glyph: ink, glyphHover: ink, glow: 'transparent', mark: 'none', paint: 'none' });
+  const palettes = { light, dark, black: solid('#000000'), white: solid('#ffffff') };
+  const css = Object.entries(palettes).map(([id, set]) => {
+    const selector = `[data-0xtagger-on="${id}"]`;
+    const muted = { light: '#555462', dark: '#bec1cc', black: '#000000', white: '#ffffff' };
+    return `${selector}, :host(${selector}) {
+${variables(set)}
+  --0xtagger-trailer: ${muted[id]};
+}`;
+  }).join('\n');
+  return { css, on: level => level >= minLight ? 'light' : level <= maxDark ? 'dark' : level < .179 ? 'white' : 'black' };
 }

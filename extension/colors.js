@@ -80,10 +80,9 @@ export const THEMES = Object.freeze({
 const toLinear = c => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 const toGamma = c => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
 const channels = hex => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16) / 255);
-const luminance = hex => {
-  const [r, g, b] = channels(hex).map(toLinear);
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-};
+const relative = (r, g, b) => 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+export const brightness = ([r, g, b]) => relative(r / 255, g / 255, b / 255);
+export const luminance = hex => relative(...channels(hex));
 export const contrast = (a, b) => {
   const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
   return (high + 0.05) / (low + 0.05);
