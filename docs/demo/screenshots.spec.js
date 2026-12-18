@@ -1,43 +1,42 @@
 import { test, expect } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
+import { testBrowserLaunchOptions } from '../../scripts/test-browser.mjs';
 import { address, record, start, tagFor } from '../../tests/browser/controller.js';
 
 test.use({ locale: 'en-US', timezoneId: 'UTC' });
 
-// The one still image the README shows. The moving demo beside it is recorded
-// by hand; everything here is drawn by the shipped controller over sample data,
-// so the picture cannot drift from what the extension actually does.
-test('render the README example with the shipped extension and sample data', async ({ page }) => {
+// Keep the gradient and icon edges stable without changing the other captures.
+const demo = test.extend({ launchOptions: { ...testBrowserLaunchOptions(), args: ['--disable-gpu'] } });
+
+// Use the shipped editor to add an Ethereum name alongside the global tag.
+demo('render the README example with the shipped extension and sample data', async ({ page }) => {
   await mkdir('docs/images', { recursive: true });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
+  await page.emulateMedia({ colorScheme: 'dark' });
   await page.goto('/docs/demo/transfers.html');
-  await expect(page.locator('tbody tr')).toHaveCount(6);
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
   await page.addStyleTag({ url: '/extension/colors.css' });
   await page.addStyleTag({ url: '/extension/page.css' });
   await page.evaluate(async () => {
     const { createPageController } = await import('/extension/page.js');
-    window.controller = await createPageController({
+    await createPageController({
+      look: { style: 'solid', weight: 'l' },
       url: () => new URL('https://etherscan.io/tokentxns'),
       state: { books: [{ id: 'book-1', name: 'Local', where: 'http://127.0.0.1:8712' }],
         activeBook: 'book-1', bookName: 'Local', bookKind: 'server', stateRevision: 1, records: window.demoRecords },
       save: () => { throw new Error('Screenshots never save tags.'); },
     });
   });
-  await expect(page.locator('[data-0xtagger-edit]')).toHaveCount(12);
-  await expect(page.locator('[data-0xtagger-tag]')).toHaveCount(11);
+  await expect(page.locator('[data-0xtagger-edit]')).toHaveCount(10);
+  await expect(page.locator('[data-0xtagger-tag]')).toHaveCount(8);
   await page.getByRole('button', { name: 'Edit wallet tags', exact: true }).first().click();
-  await page.getByRole('textbox', { name: 'Tag 1' }).fill('Treasury vault');
-  await expect(page.getByRole('switch', { name: 'Show my tags for this address', exact: true })).toBeEnabled();
-  await expect(page.getByRole('dialog')).toBeVisible();
-  const from = await page.locator('th').nth(2).boundingBox();
-  const to = await page.locator('th').nth(3).boundingBox();
-  const fourthRow = await page.locator('tbody tr').nth(3).boundingBox();
-  // Settled, or the shot catches the dialog on its way in: the toggle half
-  // thrown and Save still fading up. Two runs disagreed before this.
-  await page.screenshot({ path: 'docs/images/editor.png', animations: 'disabled',
-    clip: { x: from.x, y: from.y, width: to.x + to.width - from.x, height: fourthRow.y + fourthRow.height - from.y } });
+  const editor = page.getByRole('dialog');
+  await editor.getByRole('button', { name: 'Add tag', exact: true }).click();
+  await editor.getByRole('button', { name: 'All networks', exact: true }).last().click();
+  await page.getByRole('option', { name: /Ethereum/ }).click();
+  await editor.getByRole('textbox', { name: 'Tag 2' }).fill('Ethereum Treasury');
+  await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+  await page.locator('.page').screenshot({ path: 'docs/images/editor.png', animations: 'disabled' });
   expect(errors).toEqual([]);
 });
 
