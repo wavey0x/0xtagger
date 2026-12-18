@@ -46,7 +46,8 @@ dialog::backdrop { background: var(--0xtagger-backdrop); backdrop-filter: blur(2
 #location span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #location svg { width: 14px; height: 14px; flex-shrink: 0; color: var(--0xtagger-muted); }
 #location[aria-expanded="true"] svg { transform: rotate(180deg); }
-#location-menu { position: absolute; position-anchor: --location; inset: auto; top: calc(anchor(bottom) + 5px); right: anchor(right); width: max(240px, anchor-size(width)); max-width: calc(100vw - 24px); overflow: auto; margin: 0; padding: 4px; border: 1px solid var(--0xtagger-line); border-radius: 10px; color: var(--0xtagger-ink); background: var(--0xtagger-panel); box-shadow: var(--0xtagger-shadow); }
+#location-menu { position: absolute; position-anchor: --location; inset: auto; top: calc(anchor(bottom) + 5px); right: clamp(8px, anchor(right), 100% - 248px); width: max(240px, anchor-size(width)); max-width: calc(100% - 16px); max-height: min(480px, 100dvh - 78px); overflow: auto; overscroll-behavior: contain; margin: 0; padding: 4px; border: 1px solid var(--0xtagger-line); border-radius: 10px; color: var(--0xtagger-ink); background: var(--0xtagger-panel); box-shadow: var(--0xtagger-shadow); }
+#location-menu.above { top: auto; bottom: calc(anchor(top) + 5px); }
 #location-menu button { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 8px; color: var(--0xtagger-ink); background: transparent; }
 #location-menu button:hover,#location-menu button:focus-visible { background: var(--0xtagger-soft); }
 #location-menu button[aria-checked="true"] { background: var(--0xtagger-accent-soft); }
@@ -55,19 +56,30 @@ dialog::backdrop { background: var(--0xtagger-backdrop); backdrop-filter: blur(2
 #location-menu strong { font-size: 12px; font-weight: 650; }
 #location-menu small { font-size: 10px; font-weight: 400; color: var(--0xtagger-muted); }
 #location-menu svg { width: 14px; height: 14px; flex-shrink: 0; color: var(--0xtagger-accent); }
-#location-menu button[data-book]:not([aria-checked="true"]) > svg { visibility: hidden; }
+#location-menu button[data-book]:not([aria-checked="true"]) > svg { opacity: 0; }
 /* A book is renamed in its own row: the pencil takes the mark's place while
    the row is under the pointer or holds focus, so nothing new is on screen. */
 #location-menu .book-option { position: relative; display: flex; align-items: center; }
 #location-menu .book-option button[data-book] { flex: 1; min-width: 0; }
-#location-menu .book-option:hover button[data-book] > svg,#location-menu .book-option:has(.rename:focus) button[data-book] > svg { visibility: hidden; }
+#location-menu .book-option:hover button[data-book] > svg,#location-menu .book-option:has(.rename:focus) button[data-book] > svg { opacity: 0; }
 #location-menu .rename { position: absolute; right: 7px; width: 22px; height: 22px; padding: 3px; opacity: 0; color: var(--0xtagger-muted); }
 #location-menu .book-option:hover .rename,#location-menu .rename:focus { opacity: 1; }
 #location-menu .rename:hover { color: var(--0xtagger-ink); }
 #location-menu .rename svg { width: 14px; height: 14px; }
-#location-menu .editing { gap: 8px; padding: 4px 8px; }
+@media (prefers-reduced-motion: no-preference) {
+  #location-menu .rename,#location-menu button[data-book] > svg { transition: opacity var(--0xtagger-touch), color var(--0xtagger-touch), scale var(--0xtagger-touch); }
+  #location-menu .editing { animation: tagger-reveal var(--0xtagger-touch); }
+}
+#location-menu .editing { display: grid; grid-template-columns: 13px minmax(0, 1fr); gap: 4px 8px; padding: 4px 8px; }
 #location-menu .name-edit { padding: 5px 7px; font-size: 12px; font-weight: 650; }
-#location-menu .message { margin: 4px 8px 2px; }
+#location-menu .message { grid-column: 2; margin: 2px 0; }
+#location-menu .name-edit[aria-invalid="true"] { outline-color: var(--0xtagger-error); }
+#location-menu button:focus-visible { outline-offset: -2px; }
+@media (hover: none) {
+  #location-menu .rename { opacity: 1; width: 32px; height: 32px; }
+  #location-menu .book-option button[data-book] { padding-right: 44px; min-height: 40px; }
+  #location-menu .book-option button[data-book] > svg { display: none; }
+}
 /* What this list is for is choosing a book; the two below it make one. They
    sit under a rule, in the weight of a label rather than an entry, and lead
    with a plus where a book shows what it is kept on — so a glance at the

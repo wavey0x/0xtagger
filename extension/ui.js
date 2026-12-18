@@ -84,8 +84,11 @@ export function dismissDialog(dialog, close) {
 export function bookPicker({ choose, create, connect, rename }) {
   const trigger = $('#location');
   const menu = $('#location-menu');
+  const footer = trigger.closest('.book-line');
   let latest = emptyState;
   let editing = null;
+  let creating = false;
+  let prefix = '', typedAt = 0;
   // A book just made on this device opens straight into its own name, in the
   // row it was made in: one field is not worth a dialog, and the name is
   // editable there for the rest of its life anyway.
@@ -94,28 +97,48 @@ export function bookPicker({ choose, create, connect, rename }) {
   const mark = item => `<i class="kept">${item.kind === 'server' ? SERVER_ICON : DEVICE_ICON}</i>`;
 
   menu.addEventListener('beforetoggle', event => {
-    trigger.setAttribute('aria-expanded', String(event.newState === 'open'));
+    const opening = event.newState === 'open';
+    trigger.setAttribute('aria-expanded', String(opening));
+    prefix = '';
+    if (footer) {
+      if (opening) position();
+      else document.body.style.minHeight = '';
+    }
   });
   // A browser popup is only as tall as its document, and a menu in the top
   // layer adds nothing to it, so the open menu asks the page for its room.
   menu.addEventListener('toggle', event => {
-    if (event.newState === 'open') makeRoom(); else document.body.style.minHeight = '';
+    if (event.newState !== 'open') return;
+    makeRoom();
+    focusRow(menu.querySelector('.name-edit') || menu.querySelector('[aria-checked="true"]') || menu.querySelector('button'), true);
   });
+  if (footer) new ResizeObserver(makeRoom).observe($('#home'));
   trigger.addEventListener('keydown', event => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); menu.showPopover(); }
   });
   menu.addEventListener('keydown', event => {
-    if (event.key === 'F2' && document.activeElement?.dataset.book) {
+    if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (['F2', 'ArrowRight'].includes(event.key) && document.activeElement?.dataset.book) {
       event.preventDefault(); startEdit(document.activeElement.dataset.book); return;
     }
     if (event.key === 'Tab') { menu.hidePopover(); trigger.focus(); return; }
+    const options = [...menu.querySelectorAll('button:not(.rename):enabled')];
+    const index = options.indexOf(document.activeElement);
+    if (event.key.length === 1 && event.key !== ' ') {
+      event.preventDefault();
+      const char = event.key.toLocaleLowerCase();
+      const now = performance.now();
+      prefix = now - typedAt < 650 && prefix !== char ? prefix + char : char;
+      typedAt = now;
+      const ordered = options.slice(index + 1).concat(options.slice(0, index + 1));
+      focusRow(ordered.find(option => option.textContent.toLocaleLowerCase().startsWith(prefix)));
+      return;
+    }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
-    const options = [...menu.querySelectorAll('[role^="menuitem"]')];
-    const index = options.indexOf(document.activeElement);
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
       : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
-    options[next]?.focus();
+    focusRow(options[next]);
   });
   menu.addEventListener('click', event => {
     const option = event.target.closest('button');
@@ -126,47 +149,82 @@ export function bookPicker({ choose, create, connect, rename }) {
       // Drawn again on the way out, because the book may have arrived before
       // this knew what to call it — and if it has not yet, the draw that
       // brings it finds the note still waiting.
-      create().then(book => { naming = book; draw(); }).catch(() => {});
+      if (creating) return;
+      creating = true;
+      create().then(book => {
+        if (menu.matches(':popover-open')) { naming = book; draw(); }
+      }).catch(() => {}).finally(() => { creating = false; });
       return;
     }
     menu.hidePopover();
     if (option.dataset.book) choose(option.dataset.book); else connect();
   });
 
+  function position() {
+    // An extension popup can grow to 600px. When search has filled it,
+    // place the picker above the footer and leave the page in place.
+    const box = footer.getBoundingClientRect();
+    const below = 600 - box.bottom - 25;
+    const above = box.top - 13;
+    const flip = below < 260 && above > below;
+    menu.classList.toggle('above', flip);
+    menu.style.maxHeight = `${Math.min(260, flip ? above : below)}px`;
+  }
   function makeRoom() {
-    if (!menu.matches(':popover-open')) return;
-    // Asking for the room every time, not only when it is short, keeps a second
-    // measurement from reading the room already made and taking it back.
-    document.body.style.minHeight = `${Math.ceil(menu.getBoundingClientRect().bottom + scrollY + 20)}px`;
+    if (!footer || !menu.matches(':popover-open')) return;
+    position();
+    document.body.style.minHeight = menu.classList.contains('above') ? ''
+      : `${Math.ceil(menu.getBoundingClientRect().bottom + scrollY + 20)}px`;
+  }
+  function focusRow(button, center = false) {
+    if (!button || !menu.matches(':popover-open')) return;
+    button.focus({ preventScroll: true });
+    const row = button.closest('.book-option') || button;
+    const top = row.offsetTop - 4;
+    const bottom = row.offsetTop + row.offsetHeight + 4;
+    if (center) menu.scrollTop = (top + bottom - menu.clientHeight) / 2;
+    else if (top < menu.scrollTop) menu.scrollTop = top;
+    else if (bottom > menu.scrollTop + menu.clientHeight) menu.scrollTop = bottom - menu.clientHeight;
   }
   function startEdit(id) {
     const item = find(id);
     if (!item) return;
-    editing = null; draw();
+    if (editing) { editing = null; draw(); }
     editing = id;
     menu.querySelector(`[data-book="${id}"]`).closest('.book-option').replaceWith(editRow(item));
     const field = menu.querySelector('.name-edit');
-    field.focus(); field.select();
+    focusRow(field); field.select();
   }
   // Leaving the field keeps what was typed and Escape drops it. A name the
   // books refuse is answered in the row it was typed in, which stays open.
   async function commit(item, value) {
     if (editing !== item.id) return;
     const name = value.trim();
-    editing = null;
-    if (!name || name === item.name) { draw(); return; }
+    const field = menu.querySelector('.name-edit');
+    if (field.readOnly) return;
+    field.readOnly = true;
     try {
-      await rename(item.id, name);
+      if (name && name !== item.name) await rename(item.id, name);
     } catch (error) {
-      editing = item.id;
-      const note = document.createElement('p');
-      note.className = 'message';
-      note.setAttribute('role', 'alert');
+      if (!field.isConnected) return;
+      field.readOnly = false;
+      const note = menu.querySelector('.message');
       note.textContent = error.message;
-      menu.querySelector('.editing').after(note);
-      menu.querySelector('.name-edit').focus();
+      field.setAttribute('aria-invalid', 'true');
+      focusRow(field);
       makeRoom();
+      return;
     }
+    if (!field.isConnected) return;
+    const focused = field === document.activeElement;
+    editing = null;
+    // A blur can be the first half of a click on a different book. Keep
+    // that button alive between the press and release.
+    if (!focused && find(item.id)) {
+      field.closest('.editing').replaceWith(optionRow(find(item.id)));
+      makeRoom();
+    } else draw();
+    if (focused) focusRow(menu.querySelector(`[data-book="${item.id}"]`));
   }
 
   function optionRow(item) {
@@ -178,7 +236,7 @@ export function bookPicker({ choose, create, connect, rename }) {
     button.dataset.book = item.id;
     button.setAttribute('role', 'menuitemradio');
     button.setAttribute('aria-checked', String(item.id === latest.activeBook));
-    button.autofocus = item.id === latest.activeBook;
+    button.setAttribute('aria-keyshortcuts', 'F2 ArrowRight');
     // The host only earns a line when it is not already the book's name.
     const host = item.kind === 'server' && item.where !== item.name ? item.where : '';
     button.innerHTML = `${mark(item)}<span><strong></strong>${host ? '<small></small>' : ''}</span>${COPIED_ICON}`;
@@ -206,20 +264,28 @@ export function bookPicker({ choose, create, connect, rename }) {
     field.autocomplete = 'off';
     field.value = item.name;
     field.setAttribute('aria-label', `Rename ${item.name}`);
+    const note = document.createElement('p');
+    note.className = 'message';
+    note.setAttribute('role', 'alert');
+    field.oninput = () => { note.textContent = ''; field.removeAttribute('aria-invalid'); makeRoom(); };
     field.addEventListener('blur', () => commit(item, field.value));
     field.addEventListener('keydown', event => {
       event.stopPropagation();
+      if (event.isComposing) return;
       if (event.key === 'Enter') { event.preventDefault(); commit(item, field.value); }
-      if (event.key === 'Escape') { event.preventDefault(); editing = null; draw(); menu.querySelector(`[data-book="${item.id}"]`)?.focus(); }
+      if (event.key === 'Escape') { event.preventDefault(); editing = null; draw(); focusRow(menu.querySelector(`[data-book="${item.id}"]`)); }
     });
-    row.append(field);
+    row.append(field, note);
     return row;
   }
   function draw() {
     trigger.querySelector('span').textContent = latest.bookName || 'Address book';
     trigger.setAttribute('aria-label', `Address book: ${latest.bookName}`);
+    trigger.dataset.tip = latest.bookName;
     // A row being renamed owns the list until the name is settled.
-    if (editing) return;
+    if (editing && find(editing)) return;
+    editing = null;
+    const focused = menu.contains(document.activeElement) ? document.activeElement.dataset : null;
     const actions = [['make', 'New on this device'], ['connect', 'Connect to a server']].map(([what, label]) => {
       const button = document.createElement('button');
       button.type = 'button';
@@ -231,10 +297,23 @@ export function bookPicker({ choose, create, connect, rename }) {
     });
     menu.replaceChildren(...latest.books.map(optionRow), ...actions);
     makeRoom();
+    if (focused) {
+      const option = [...menu.querySelectorAll('button')].find(button =>
+        ['book', 'rename', 'make', 'connect'].some(key => focused[key] && button.dataset[key] === focused[key]));
+      focusRow(option || menu.querySelector('[aria-checked="true"]'));
+    }
     // Drawn first, then opened for its name: the row has to exist to be typed in.
     if (naming && find(naming)) { const id = naming; naming = null; startEdit(id); }
   }
-  return state => { latest = state; draw(); };
+  return state => {
+    const same = latest.activeBook === state.activeBook && latest.bookName === state.bookName &&
+      latest.books.length === state.books.length && state.books.every((book, i) => {
+        const last = latest.books[i];
+        return book.id === last.id && book.name === last.name && book.where === last.where && book.kind === last.kind;
+      });
+    latest = state;
+    if (!same || !menu.childElementCount) draw();
+  };
 }
 
 // Making a book is the one moment its storage is chosen, and the one moment
