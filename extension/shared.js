@@ -20,7 +20,7 @@ export const UI = `[${UI_ATTRIBUTE}]`;
 
 // Elements that are editable, interactive, or not a display surface. The
 // detection kernel and the controller's final check share this one list.
-export const UNSAFE_HOST = 'input,textarea,select,script,style,button,[role="button"],.sr-only,' +
+export const UNSAFE_HOST = 'input,textarea,select,script,style,button,[hidden],[inert],[role="button"],.sr-only,' +
   `[aria-hidden="true"],[contenteditable]:not([contenteditable="false"]),${UI}`;
 
 // How long a page waits before it is scanned again, given what the last scan

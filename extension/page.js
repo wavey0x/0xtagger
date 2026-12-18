@@ -525,7 +525,7 @@ export async function createPageController({
   });
   // Links and presentation always matter; the active adapter adds the
   // attributes its own site keeps address evidence in.
-  const WATCHED = ['href', 'class', 'hidden', 'style'];
+  const WATCHED = ['href', 'class', 'hidden', 'style', 'contenteditable', 'inert', 'role'];
   function observe() {
     observer.observe(doc.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true,
       attributeFilter: [...new Set([...WATCHED, ...(adapter?.watch || [])])] });

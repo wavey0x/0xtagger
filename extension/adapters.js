@@ -1,6 +1,6 @@
 import { parseAddress, query, usableName, UI } from './shared.js';
 import { etherscanNetwork, explorerNetwork, safeNetwork, scopeOf } from './networks.js';
-import { addressLink, addressText, collect } from './detect.js';
+import { addressGroup, addressLink, addressText, collect } from './detect.js';
 
 // An adapter describes one website to the detection kernel:
 //
@@ -688,13 +688,16 @@ const genericAdapter = site({
   id: 'This site',
   matches: () => true,
   probe: () => ({ status: 'ready' }),
+  scanRoot: addressGroup,
+  watch: ['aria-hidden', 'tabindex'],
   rules: {
-    // Whole, leaf display values only: never guess from an abbreviation, and
-    // never trust a site attribute we have no adapter to vouch for. Which tag
-    // shows the address is not our business; that it shows nothing else is.
     candidates: addressText,
-    skip: element => element.matches('html,body,head') ||
-      [...element.children].some(child => !child.matches(UI)),
+    // Attributes can contradict an otherwise complete display, never supply
+    // an identity on their own. Unknown controls keep their own presentation.
+    attributes: ['data-address', 'data-full-address', 'data-clipboard-text', 'title', 'aria-label'],
+    skip: element => element.closest('label,summary,[role="textbox"],[role="searchbox"],[role="combobox"],' +
+      '[role="switch"],[role="checkbox"],[role="radio"],[role="option"],[role="tab"],[role="menuitem"]') ||
+      !element.checkVisibility({ opacityProperty: true }),
   },
 });
 

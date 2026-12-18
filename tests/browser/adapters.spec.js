@@ -312,6 +312,77 @@ test.describe('Etherscan embedded contract reader', () => {
 });
 
 test.describe('Generic address text', () => {
+  test('recognizes one complete display across inline formatting and preserves its text and controls', async ({ page }) => {
+    await start(page, { site: 'https://plain.example/wallets', html: `<main>
+      <code id="styled"><b>0xabab</b><span>${address.slice(6, -4)}</span><wbr><b>abab</b></code>
+      <p id="icon"><svg aria-hidden="true" width="14" height="14"></svg>${address}</p>
+      <button id="copy" onclick="window.copied=document.querySelector('#styled').textContent">Copy</button>
+      <span id="pending"><span>0x</span><span></span><b>abab</b></span></main>` });
+    await expect(page.locator('#styled')).toHaveAttribute('data-0xtagger-tag', 'Treasury');
+    await expect(page.locator('#icon')).toHaveAttribute('data-0xtagger-address', address);
+    await expect(page.locator('[data-0xtagger-address]')).toHaveCount(2);
+    await page.locator('#copy').click();
+    expect(await page.evaluate(() => window.copied)).toBe(address);
+    const pending = page.locator('#pending');
+    await pending.locator('span').last().evaluate((el, middle) => { el.textContent = middle; }, address.slice(2, -4));
+    await expect(pending).toHaveAttribute('data-0xtagger-address', address);
+    await pending.locator('b').evaluate(el => { el.firstChild.data = 'cdcd'; });
+    await expect(pending).toHaveAttribute('data-0xtagger-address', address.slice(0, -4) + 'cdcd');
+    await expect(pending).not.toHaveAttribute('data-0xtagger-tag');
+    await page.evaluate(() => window.controller.stop());
+    await expect(page.locator('#styled')).toHaveText(address);
+    await expect(page.locator('#styled b')).toHaveText(['0xabab', 'abab']);
+  });
+
+  test('checks both ends of a short display against its own known explorer link and follows the chain', async ({ page }) => {
+    const link = host => `https://${host}/address/${address}?tab=activity#txs`;
+    await start(page, { site: 'https://plain.example/wallets', records: [record,
+      { ...record, scope: 'eip155:8453', tags: ['Base treasury'] }], html: `<main>
+      <a id="wallet" href="${link('basescan.org')}"><span>0xAbAB…ABab</span><svg width="12" height="12"></svg></a>
+      <a id="split-link" href="${link('etherscan.io')}"><b>0xABAb</b>...<span>abab</span></a>
+      <a href="${link('etherscan.io')}">0xabab...cdef</a>
+      <a href="${link('etherscan.io')}">0xcdef…abab</a>
+      <a href="${link('etherscan.io.example')}">0xabab…abab</a>
+      <a href="https://etherscan.io/tx/${address}">0xabab…abab</a>
+      <a href="${link('etherscan.io')}">View 0xabab…abab</a>
+      <a href="${link('etherscan.io')}">Operations</a>
+      <a href="/address/${address}">0xabab…abab</a>
+      <p title="${address}" data-address="${address}">0xabab…abab</p></main>` });
+    const wallet = page.locator('#wallet');
+    await expect(wallet.locator('span')).toHaveAttribute('data-0xtagger-tag', 'Base treasury');
+    await expect(page.locator('#split-link')).toHaveAttribute('data-0xtagger-tag', 'Treasury');
+    await expect(page.locator('[data-0xtagger-address]')).toHaveCount(2);
+    await wallet.evaluate((el, href) => { el.href = href; }, link('etherscan.io'));
+    await expect(wallet.locator('span')).toHaveAttribute('data-0xtagger-tag', 'Treasury');
+    await wallet.evaluate((el, at) => { el.href = 'https://etherscan.io/address/' + at; }, other);
+    await expect(wallet.locator('span')).not.toHaveAttribute('data-0xtagger-address');
+    await expect(wallet).toHaveText('0xAbAB…ABab');
+    await expect(page.locator('#split-link')).toHaveAttribute('data-0xtagger-tag', 'Treasury');
+    expect(await health(page)).toMatchObject({ status: 'ready' });
+  });
+
+  test('leaves mixed, hidden, interactive and editable displays alone as a site changes modes', async ({ page }) => {
+    await start(page, { site: 'https://plain.example', html: `<main>
+      <p><b>0x</b><button>${address.slice(2)}</button></p>
+      <p><span>0xabab</span><span hidden>${address.slice(6)}</span></p>
+      <p><span>0xabab</span><span style="display:none">${address.slice(6)}</span></p>
+      <p><span>0x</span><span>${address.slice(2)}</span>ab</p>
+      <p><span>${address}</span><span>1234567890abcdef12345678</span></p>
+      <div role="textbox"><span>${address}</span></div>
+      <label for="entry">${address}</label><input id="entry">
+      <div inert><span>${address}</span></div>
+      <p data-address="${other}">${address}</p>
+      <div id="form"><span id="shown">${address}</span></div></main>` });
+    await expect(page.locator('[data-0xtagger-address]')).toHaveCount(1);
+    const form = page.locator('#form');
+    for (const [key, value] of [['contenteditable', 'plaintext-only'], ['aria-hidden', 'true'], ['role', 'button'], ['inert', '']]) {
+      await form.evaluate((node, [key, value]) => node.setAttribute(key, value), [key, value]);
+      await expect(page.locator('#shown')).not.toHaveAttribute('data-0xtagger-address');
+      await form.evaluate((node, key) => node.removeAttribute(key), key);
+      await expect(page.locator('#shown')).toHaveAttribute('data-0xtagger-tag', 'Treasury');
+    }
+  });
+
   test('recognizes whole addresses regardless of casing or adjacent text boundaries', async ({ page }) => {
     await start(page, { site: 'https://plain.example/wallets', html: `<main>
       <span id="uppercase">${address.toUpperCase()}</span><span id="prefix"></span><span id="split"></span>

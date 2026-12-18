@@ -9,26 +9,75 @@ const AMBIGUOUS = 'contradictory-address-evidence';
 const ADDRESS_PATH = /^\/address\/([^/]+)\/?$/;
 const FRAGMENT = /^(?:[a-z]+:)?(0x[0-9a-f]+)[.…]+([0-9a-f]+)$/;
 
-const FULL_ADDRESS = /0x[0-9a-f]{40}/i;
+// A display may split its prefix and suffix into styled runs. Only climb
+// through text formatting, never across cells, controls or whole cards.
+const RUN = 'span,b,strong,em,i,small,mark,bdi,code,samp,wbr';
+const SHORT_ADDRESS = /^(0x[0-9a-f]{2,})(?:…|\.{2,3})([0-9a-f]{2,})$/i;
+const MAX_RUNS = 48;
+const MAX_DEPTH = 4;
+const canJoin = element => element?.matches?.(RUN) && element.parentElement &&
+  !element.parentElement.matches('html,body,main,section,article,nav,header,footer') &&
+  element.parentElement.childNodes.length <= MAX_RUNS;
 
-// Elements whose own text shows a whole address. On a site we have no adapter
-// for, walking text costs one pass instead of testing nearly every element.
+// A suffix can arrive after its prefix. Recheck the same small group even
+// when the changed node alone wouldn't start a search.
+export function addressGroup(element) {
+  for (let depth = 0; depth < MAX_DEPTH && canJoin(element); depth++) {
+    element = element.parentElement;
+  }
+  return element;
+}
+
+function displayText(element) {
+  if (element.childNodes.length > MAX_RUNS || element.matches('html,body,head')) return null;
+  if (element.childElementCount) {
+    const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_ELEMENT);
+    let count = 0;
+    for (let child = walker.nextNode(); child; child = walker.nextNode()) {
+      if (++count > MAX_RUNS) return null;
+      if (child.matches(UI) || child.matches('img,svg,svg *') && !child.textContent.trim()) continue;
+      if (!child.matches(RUN) || child.matches(UNSAFE_HOST) || child.matches('[tabindex],[role]')) return null;
+      if (child.textContent.trim() && !child.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null;
+    }
+  }
+  return element.textContent.trim().toLowerCase();
+}
+
+// An abbreviation can corroborate a link, never identify a wallet by itself.
+// On an unknown site require a real, known explorer destination; an unrelated
+// /address/ route or a mismatched abbreviation just skips this one display.
+function explorerDisplay(element, value) {
+  const match = value.match(SHORT_ADDRESS);
+  if (!match || match[1].length + match[2].length >= 42) return false;
+  const link = element.closest('a[href]');
+  if (link?.protocol !== 'https:' || link.port || link.username || link.password) return false;
+  const wallet = addressAt(link.href);
+  return wallet?.network && wallet.address.startsWith(match[1]) && wallet.address.endsWith(match[2]);
+}
+
+// Start only at a possible prefix. The common case is one text node. Keep the
+// innermost complete display, without joining unrelated text around it.
 export function addressText(root) {
   const walker = (root.ownerDocument || root).createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const found = new Set();
-  const joined = new Set();
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const parent = node.parentElement;
-    // Whitespace between elements carries no address and no boundary: a split
-    // display is still read whole from one of its non-blank nodes.
-    if (!parent || found.has(parent) || !node.data.trim()) continue;
-    if (FULL_ADDRESS.test(node.data)) found.add(parent);
-    else if (parent.childNodes.length > 1 && !joined.has(parent)) {
-      joined.add(parent);
-      // Frameworks can split one display into adjacent text nodes. Read a
-      // leaf's combined text once, without aggregating whole container trees.
-      if ([...parent.children].every(child => child.matches(UI)) &&
-          FULL_ADDRESS.test(parent.textContent)) found.add(parent);
+    if (!/^\s*0(?:x|\s*$)/i.test(node.data)) continue;
+    let box = node.parentElement;
+    for (let depth = 0; box && depth <= MAX_DEPTH; depth++) {
+      if (found.has(box) || box.closest(UNSAFE_HOST)) break;
+      const value = displayText(box);
+      if (!value || !/^0(?:x[0-9a-f.…]*)?$/.test(value)) break;
+      if (parseAddress(value) || explorerDisplay(box, value)) {
+        // An address-sized prefix of a split transaction hash is not a wallet.
+        let next = box.nextSibling;
+        while (next?.nodeType === 8 || next?.matches?.(`wbr,${UI}`)) next = next.nextSibling;
+        const continuation = box.matches(RUN) && (next?.nodeType === 3 || next?.matches?.(RUN)) &&
+          /^[0-9a-f]+$/i.test(next.textContent);
+        if (!continuation) found.add(box);
+        break;
+      }
+      if (!canJoin(box)) break;
+      box = box.parentElement;
     }
   }
   return [...found];
