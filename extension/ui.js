@@ -1,5 +1,5 @@
 import { applyChange, hostPermission, parseConnectLink } from './shared.js';
-import { COPIED_ICON, DEVICE_ICON, PENCIL_ICON, SERVER_ICON } from './icons.js';
+import { CLOSE_ICON, COPIED_ICON, DEVICE_ICON, PENCIL_ICON, SERVER_ICON } from './icons.js';
 
 export const emptyState = { books: [], activeBook: null, bookName: '', bookKind: 'device', cameFrom: null, records: [], stateRevision: -1, syncedAt: null, error: null };
 export const $ = selector => document.querySelector(selector);
@@ -361,7 +361,7 @@ export function connectForm({ container, created, busy, error, visible = () => {
   const modal = container instanceof HTMLDialogElement;
   let pending = false;
   let checking;
-  container.innerHTML = `<header class="view-heading"><h2>Connect a server</h2><button type="button" class="quiet icon" data-cancel aria-label="Close">\u00d7</button></header>
+  container.innerHTML = `<header class="view-heading"><h2>Connect to a server</h2><button type="button" class="quiet icon" data-cancel aria-label="Close">${CLOSE_ICON}</button></header>
     <form id="connect-book" novalidate>
       <label for="connect-link">Server link</label>
       <input id="connect-link" type="password" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="http://127.0.0.1:8712#key=\u2026">
@@ -372,44 +372,51 @@ export function connectForm({ container, created, busy, error, visible = () => {
     </form>`;
   const get = selector => container.querySelector(selector);
   const form = get('form');
+  const link = get('#connect-link');
   const opened = () => (modal ? container.open : !container.hidden);
+  function validation(message = '') {
+    get('#server-error').textContent = message;
+    if (message) link.setAttribute('aria-invalid', 'true');
+    else link.removeAttribute('aria-invalid');
+  }
   function close() {
     if (modal) container.close(); else container.hidden = true;
     // The link carries the key to a book. It has no reason to outlive the
     // moment it was used in.
-    clearTimeout(checking); form.reset(); get('#server-error').textContent = '';
+    clearTimeout(checking); form.reset(); validation(); get('.setup-note').open = false;
     visible(false); $('#location').focus();
   }
   container.querySelectorAll('[data-cancel]').forEach(button => { button.onclick = close; });
   if (modal) dismissDialog(container, close);
-  else container.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); close(); } });
+  else container.addEventListener('keydown', event => { if (event.key === 'Escape' && !event.isComposing) { event.preventDefault(); close(); } });
   // Read as it is typed, never reached for: the link is checked for being one,
   // and nothing is sent anywhere until Connect says so. Complaining mid-word
   // helps nobody, so the field is given a moment to be finished in first.
-  get('#connect-link').oninput = () => {
+  link.oninput = () => {
     clearTimeout(checking);
-    get('#server-error').textContent = '';
-    const value = get('#connect-link').value.trim();
+    validation();
+    const value = link.value.trim();
     if (!value) return;
     checking = setTimeout(() => {
       try { parseConnectLink(value); }
-      catch (failure) { get('#server-error').textContent = failure.message; }
+      catch (failure) { validation(failure.message); }
     }, 400);
   };
   form.onsubmit = async event => {
     event.preventDefault();
     if (pending) return;
     let where;
-    try { where = { kind: 'server', ...parseConnectLink(get('#connect-link').value) }; }
-    catch (failure) { get('#server-error').textContent = failure.message; return; }
+    try { where = { kind: 'server', ...parseConnectLink(link.value) }; }
+    catch (failure) { validation(failure.message); link.focus(); return; }
     // Asked for before anything is awaited: Chrome grants access only while
     // the click that asked for it is still the reason, and the first await
     // ends that. Everything else can wait for the answer.
     const permission = chrome.permissions.request({ origins: [hostPermission(where.url)] });
     clearTimeout(checking);
     pending = true; busy(true); get('#connect').disabled = true; get('#connect').textContent = 'Connecting\u2026';
-    get('#server-error').textContent = '';
-    form.querySelectorAll('input').forEach(input => { input.disabled = true; });
+    validation();
+    link.disabled = true;
+    get('footer [data-cancel]').textContent = 'Close';
     try {
       if (!await permission) throw new Error('Access to that server was not granted.');
       await rpc({ type: 'AddBook', name: '', storage: where });
@@ -422,15 +429,18 @@ export function connectForm({ container, created, busy, error, visible = () => {
       if (opened()) get('#server-error').textContent = failure.message; else error(failure);
     } finally {
       pending = false; busy(false); get('#connect').disabled = false; get('#connect').textContent = 'Connect';
-      form.querySelectorAll('input').forEach(input => { input.disabled = false; });
+      get('footer [data-cancel]').textContent = 'Cancel';
+      link.disabled = false;
+      if (opened()) link.focus();
+      else if (document.activeElement === document.body) $('#location').focus({ preventScroll: true });
     }
   };
   return {
     open() {
       if (pending) return;
-      clearTimeout(checking); form.reset(); get('#server-error').textContent = '';
+      clearTimeout(checking); form.reset(); validation();
       if (modal) container.showModal(); else container.hidden = false;
-      visible(true); get('#connect-link').focus();
+      visible(true); link.focus();
     },
   };
 }

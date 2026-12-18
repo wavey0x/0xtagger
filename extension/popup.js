@@ -3,7 +3,7 @@ import { appearancePanel } from './appearance.js';
 import { $, rpc, emptyState, currentSnapshot, syncText, bookPicker, connectForm, watchBook, tooltips } from './ui.js';
 import { quickNetworks, scopeName } from './networks.js';
 import { checksumAddress } from './checksum.js';
-import { COPY_ICON, PENCIL_ICON, confirmCopied, resetCopy } from './icons.js';
+import { CLOSE_ICON, COPY_ICON, PENCIL_ICON, confirmCopied, resetCopy } from './icons.js';
 
 let state = emptyState;
 let sites = {};
@@ -229,9 +229,12 @@ function bestMatches(query) {
   return { winners, count };
 }
 
-function renderFinder() {
+function renderFinder(step = '') {
   const input = $('#lookup');
   const output = $('#lookup-result');
+  // A deliberate step into a wallet or back to results gets motion.
+  // Filtering while typing and receiving a sync stay still.
+  output.dataset.step = step;
   const value = input.value.trim();
   $('#lookup-clear').hidden = !input.value;
   const address = parseAddress(value);
@@ -291,7 +294,7 @@ function renderFinder() {
       open: () => {
         resultsQuery = input.value;
         input.value = checksumAddress(record.address);
-        renderFinder(); input.focus();
+        renderFinder('detail'); input.focus();
       },
     }));
   }
@@ -405,6 +408,7 @@ function renderHealth() {
   $('#appearance').hidden = reloadNeeded;
   $('#site-toggle').setAttribute('aria-checked', String(enabled));
   $('#site-toggle').disabled = siteBusy;
+  $('#site-toggle').setAttribute('aria-busy', String(siteBusy));
   $('#site-toggle').dataset.tip = enabled ? 'Show the website originals again' : 'Allow 0xtagger to show tags on this site';
   watchPage(current?.status === 'ready' && !reload);
   const known = counts && counts.book === state.activeBook;
@@ -489,7 +493,7 @@ function returnToSearch(clear = false) {
   const input = $('#lookup');
   input.value = clear ? '' : resultsQuery;
   resultsQuery = '';
-  renderFinder(); input.focus();
+  renderFinder(input.value ? 'back' : ''); input.focus();
 }
 $('#results-back').onclick = () => returnToSearch();
 $('#lookup').oninput = event => {
@@ -531,6 +535,7 @@ document.addEventListener('keydown', event => {
   if (!$('#look').hidden) { event.preventDefault(); appearance.close(); }
   else if (!$('#home').hidden && $('#lookup').value) { event.preventDefault(); returnToSearch(); }
 });
+$('#lookup-clear').innerHTML = CLOSE_ICON;
 $('#lookup-clear').onclick = () => returnToSearch(true);
 $('#reload').onclick = () => chrome.runtime.reload();
 $('#retry').onclick = async () => {

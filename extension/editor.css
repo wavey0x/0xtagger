@@ -32,7 +32,7 @@ header { display: flex; align-items: center; gap: 4px; min-height: 27px; margin:
 code { flex: 0 1 auto; min-width: 0; color: var(--0xtagger-ink); font: 560 12px/1.5 ui-monospace, monospace; white-space: nowrap; user-select: text; cursor: text; }
 .fold { display: inline-block; width: 0; overflow: hidden; vertical-align: bottom; }
 .fold + span::before { content: "…"; }
-code.whole { flex: 1; white-space: normal; overflow-wrap: anywhere; }
+code.whole { flex: 1; white-space: normal; overflow-wrap: anywhere; word-break: break-all; text-wrap: balance; }
 code.whole .fold { display: inline; }
 code.whole .fold + span::before { content: none; }
 .fields { overflow: auto; min-height: 38px; padding: 2px; margin: -2px; overscroll-behavior: contain; scrollbar-width: thin; }
