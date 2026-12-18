@@ -75,6 +75,17 @@ export const COPIED_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="current
 // first call remembers the resting state, so repeated copies keep showing the
 // check for the full interval rather than restoring an already-swapped icon.
 const resting = new WeakMap();
+export function resetCopy(button) {
+  const state = resting.get(button);
+  if (!state) return;
+  clearTimeout(state.timer);
+  resting.delete(button);
+  button.innerHTML = state.icon;
+  button.classList.remove('confirmed');
+  if (state.tag === null) button.removeAttribute('aria-label');
+  else button.setAttribute('aria-label', state.tag);
+  button.title = state.title;
+}
 export function confirmCopied(button, tag = 'Copied') {
   if (!resting.has(button)) {
     resting.set(button, { icon: button.innerHTML, tag: button.getAttribute('aria-label'), title: button.title });
@@ -84,12 +95,6 @@ export function confirmCopied(button, tag = 'Copied') {
   button.innerHTML = COPIED_ICON;
   button.classList.add('confirmed');
   button.setAttribute('aria-label', tag);
-  button.title = tag;
-  state.timer = setTimeout(() => {
-    button.innerHTML = state.icon;
-    button.classList.remove('confirmed');
-    if (state.tag === null) button.removeAttribute('aria-label');
-    else button.setAttribute('aria-label', state.tag);
-    button.title = state.title;
-  }, COPIED_CHECK_MS);
+  if (state.title) button.title = tag;
+  state.timer = setTimeout(() => resetCopy(button), COPIED_CHECK_MS);
 }

@@ -540,7 +540,17 @@ test('popup finder searches, copies and adds an address in a chosen scope', asyn
     await expect(popup.locator('.lookup-item')).toContainText('Base payroll');
     await expect(lookup).toHaveValue(display);
 
+    // A refused copy may answer after the user has moved on. Its fallback
+    // selection must never replace the new search with the old address.
+    await popup.evaluate(() => {
+      navigator.clipboard.writeText = () => new Promise((_, reject) => {
+        window.refuseCopy = () => { delete navigator.clipboard.writeText; reject(new Error('Unavailable')); };
+      });
+    });
+    await popup.locator('#lookup-copy').click();
     await lookup.fill('payroll');
+    await popup.evaluate(() => window.refuseCopy());
+    await expect(lookup).toHaveValue('payroll');
     await expect(popup.locator('.lookup-item')).toHaveCount(1);
     await expect(popup.locator('.lookup-item'))
       .toHaveAccessibleName(/^Base payroll, Base, 0x.+, Show address details$/);
@@ -608,12 +618,25 @@ test('popup finder searches, copies and adds an address in a chosen scope', asyn
     await popup.getByRole('textbox', { name: 'Chain ID' }).fill('0');
     await popup.getByRole('button', { name: 'Add tags' }).click();
     await expect(popup.locator('.lookup-error')).toContainText('known network');
-    await popup.getByRole('textbox', { name: 'Chain ID' }).fill('42170');
-    await popup.getByRole('button', { name: 'Add tags' }).click();
+    const chainField = popup.getByRole('textbox', { name: 'Chain ID' });
+    await chainField.fill('421');
+    const unrelated = await popup.evaluate(async () => {
+      const state = (await chrome.runtime.sendMessage({ type: 'State' })).result.state;
+      return chrome.runtime.sendMessage({ type: 'Save', draft: {
+        book: state.activeBook, address: '0x' + 'ab'.repeat(20), scope: 'global',
+        tags: ['Ops expenses', 'Ops'], version: null } });
+    });
+    expect(unrelated.ok, unrelated.error).toBe(true);
+    await expect(chainField).toBeFocused();
+    await popup.keyboard.type('70');
+    await popup.keyboard.press('Enter');
     await expect(popup.locator('#editor-host .save-scope').first()).toHaveText('Chain 42170');
     await popup.getByRole('textbox', { name: 'Tag 1' }).fill('Custom chain');
     await popup.getByRole('textbox', { name: 'Tag 1' }).press('Enter');
     await expect(popup.locator('#lookup-result .lookup-item')).toContainText('Chain 42170');
+    await lookup.fill('ops');
+    await expect(popup.locator('.lookup-name strong')).toHaveText('Ops');
+    await expect(popup.locator('.lookup-alias')).toHaveText('Ops expenses');
 
     // "N more" is a way to the rest of these matches, not to the whole book.
     const seeded = await popup.evaluate(async () => {
