@@ -284,6 +284,11 @@ test('installed extension: a book that works with no setup, moving it to a serve
     const added='0x'+'ef'.repeat(20);
     await book.getByRole('button', { name: '+ Add address', exact: true }).click();
     await book.locator('#manual-address').fill(added); await book.locator('#network').fill('8453');
+    // Even before the first tag, the destination is the book the entry began in.
+    await switchTo('Remote');
+    await expect(book.getByRole('button',{name:'Add tags',exact:true})).toBeDisabled();
+    await switchTo('Local');
+    await expect(book.locator('#manual-address')).toHaveValue(checksumAddress(added));
     await book.getByRole('button',{name:'Add tags',exact:true}).click();
     await book.getByRole('textbox',{name:'Tag 1'}).fill('New Base wallet');
     // Switching books under an open draft must not let it save into the new one.
@@ -372,6 +377,13 @@ test('installed extension: a book that works with no setup, moving it to a serve
     await expect(reopened.locator('#confirm-remove')).toHaveText('Remove');
     // Forgetting a book the server still holds costs nothing, so nothing is asked.
     await expect(reopened.locator('#remove-name')).toBeHidden();
+    // A confirmation for the server must never become permission to delete a
+    // local book when another window changes the active one.
+    await switchTo('default');
+    await expect(reopened.locator('#remove-dialog')).toBeHidden();
+    await switchTo('Local notebook');
+    await expect(reopened.locator('#location')).toHaveText('Local notebook');
+    await reopened.locator('#remove-book').click();
     await reopened.locator('#confirm-remove').click();
     await expect(reopened.locator('#remove-dialog')).toBeHidden();
     // The server still has every record the forgotten book was showing.

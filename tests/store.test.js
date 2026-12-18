@@ -901,6 +901,15 @@ test('a name on one chain does not stand in for a name on another', async () => 
   assert.equal(outcome.kept, 1, 'a name on every network already covers that one');
 });
 
+test('leaving out one JSON entry cannot also exclude a different wallet with the same row field', () => {
+  const { records } = readBookFile(JSON.stringify({ records: [
+    { row: 7, address, tags: ['Treasury'] },
+    { row: 7, address: other, tags: ['Payroll'] },
+  ] }));
+  assert.deepEqual(reviewImport(records).add.map(item => item.row), [1, 2]);
+  assert.throws(() => readBookFile('{"records": {}}'), /not an address book/);
+});
+
 test('a review keeps the rest when one row cannot be read, and counts a repeat once', async () => {
   const outcome = reviewImport([
     { row: 2, address, tags: ['Treasury'] },

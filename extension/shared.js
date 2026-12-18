@@ -273,7 +273,12 @@ export function readBookFile(text) {
   const body = text.replace(/^﻿/, '').trimStart();
   if (body.startsWith('{') || body.startsWith('[')) {
     const parsed = JSON.parse(body);
-    return { records: parsed.records ?? parsed, unnamed: 0 };
+    const records = parsed.records ?? parsed;
+    if (!Array.isArray(records)) throw new Error('That file is not an address book.');
+    // The position in this file identifies each Leave out decision. Two
+    // imported records cannot share it, even if both include a "row" field.
+    for (const record of records) if (record && typeof record === 'object') delete record.row;
+    return { records, unnamed: 0 };
   }
   const rows = csvRows(body);
   // A signer export opens on data rather than on column names, and nothing else

@@ -11,6 +11,8 @@ let busy = false;
 let editor;
 let entries = [];
 let visibleRows = [];
+let removal = null;
+let addingTo = null;
 const tell = error => { $('#message').textContent = error?.message || String(error || ''); };
 const shadow = $('#editor-host').attachShadow({ mode: 'open' });
 // Paint the saved book once, rather than an unfinished shell and an empty book.
@@ -42,12 +44,24 @@ function render(next = state) {
   if (next.activeBook !== state.activeBook) $('#search').value = '';
   state = next;
   picker(state);
+  // A confirmation belongs to the book named in its text. Another open
+  // window can rename it, select a different book or add more addresses.
+  if (removal && (state.activeBook !== removal.id || state.bookName !== removal.name ||
+      state.books.length < 2 || (removal.here && state.records.length !== removal.size))) closeRemove();
+  if (addingTo) {
+    const blocked = state.activeBook !== addingTo.id || state.readOnly;
+    const submit = $('#manual-form [type="submit"]');
+    if (blocked || submit.disabled) $('#address-error').textContent = !blocked ? ''
+      : state.activeBook !== addingTo.id ? `You switched books. Return to ${addingTo.name} to add this address.`
+        : 'This address book is read only.';
+    submit.disabled = blocked;
+  }
   $('#add-address').hidden = Boolean(state.readOnly);
   $('#import').hidden = Boolean(state.readOnly);
   $('#location').disabled = busy;
   // Only a book kept somewhere else can be out of date with what it holds.
   $('#refresh').hidden = state.bookKind !== 'server';
-  $('#remove-book').disabled = state.books.length < 2;
+  $('#remove-book').disabled = busy || state.books.length < 2;
   $('#remove-book').dataset.tip = state.books.length < 2 ? '0xtagger keeps at least one address book.' : 'Remove this address book';
   $('#refresh').disabled = busy || $('#refresh').hasAttribute('aria-busy');
   $('#export').disabled = !state.records.length;
@@ -71,7 +85,7 @@ function render(next = state) {
     const left = state.books.find(item => item.id === pending.book)?.name;
     showReview(false);
     tell(`Those names were for ${left || 'another address book'}. Import them again from here.`);
-  } else if (pending) renderReview();
+  } else if (pending && !busy) renderReview();
   search();
 }
 async function edit(address, scope = 'global') {
@@ -173,20 +187,26 @@ watchSearch(query => {
 // Removing a book kept here destroys its addresses; removing one kept on a
 // server only forgets it. Same button, deliberately different words.
 const removeDialog = $('#remove-dialog');
-const closeRemove = () => { removeDialog.close(); $('#remove-error').textContent = ''; $('#location').focus(); };
+function closeRemove() {
+  removal = null;
+  removeDialog.close();
+  $('#remove-error').textContent = '';
+  $('#location').focus({ preventScroll: true });
+}
 dismissDialog(removeDialog, closeRemove);
 $('#close-remove').onclick = closeRemove;
 $('#keep-book').onclick = closeRemove;
 $('#remove-book').innerHTML = TRASH_ICON;
 // Only a book kept here is destroyed by this, so only that one is typed out
 // first. Forgetting a book a server holds is undone by pasting its link again.
-const typed = () => $('#remove-name').value.trim() === state.books.find(item => item.id === state.activeBook)?.name;
+const typed = () => $('#remove-name').value.trim() === removal?.name;
 $('#remove-name').oninput = () => { $('#confirm-remove').disabled = !typed(); };
-$('#remove-name').onkeydown = event => { if (event.key === 'Enter' && typed()) $('#confirm-remove').click(); };
+$('#remove-name').onkeydown = event => { if (event.key === 'Enter' && !event.isComposing && typed()) $('#confirm-remove').click(); };
 $('#remove-book').onclick = () => {
   const current = state.books.find(item => item.id === state.activeBook);
   if (!current) return;
-  const here = current.where === 'On this device';
+  const here = state.bookKind === 'device';
+  removal = { ...current, here, size: state.records.length };
   const count = new Set(state.records.map(record => record.address)).size;
   const addresses = `${count} address${count === 1 ? '' : 'es'}`;
   $('#remove-heading').textContent = here ? 'Delete address book' : 'Remove address book';
@@ -195,27 +215,48 @@ $('#remove-book').onclick = () => {
     : `Removes ${current.name} from 0xtagger. ${current.where} keeps its ${addresses}.`;
   $('#confirm-remove').textContent = here ? 'Delete' : 'Remove';
   $('#remove-name').hidden = !here;
+  $('#remove-name').disabled = false;
   $('#remove-name').value = '';
   $('#confirm-remove').disabled = here;
   $('#remove-error').textContent = '';
   removeDialog.showModal();
-  (here ? $('#remove-name') : $('#confirm-remove')).focus();
+  (here ? $('#remove-name') : $('#keep-book')).focus();
 };
 $('#confirm-remove').onclick = async () => {
-  try { await rpc({ type: 'RemoveBook', book: state.activeBook }); closeRemove(); }
-  catch (error) { $('#remove-error').textContent = error.message; }
+  const target = removal;
+  if (!target || target.id !== state.activeBook || (target.here && !typed())) return;
+  $('#confirm-remove').disabled = $('#remove-name').disabled = true;
+  try {
+    await rpc({ type: 'RemoveBook', book: target.id });
+    if (removal === target) closeRemove();
+  } catch (error) {
+    if (removal !== target) return tell(error);
+    $('#confirm-remove').disabled = $('#remove-name').disabled = false;
+    $('#remove-error').textContent = error.message;
+  }
 };
 const addDialog = $('#add-dialog');
-const closeAdd = () => { addDialog.close(); $('#manual-form').reset(); $('#address-error').textContent = ''; $('#add-address').focus(); };
+const closeAdd = () => {
+  addingTo = null;
+  addDialog.close(); $('#manual-form').reset();
+  $('#manual-form [type="submit"]').disabled = false;
+  $('#address-error').textContent = '';
+  (state.readOnly ? $('#search') : $('#add-address')).focus({ preventScroll: true });
+};
 dismissDialog(addDialog, closeAdd);
 $('#close-add').onclick = closeAdd; $('#cancel-add').onclick = closeAdd;
-$('#add-address').onclick = () => { $('#manual-form').reset(); $('#address-error').textContent = ''; addDialog.showModal(); $('#manual-address').focus(); };
+$('#add-address').onclick = () => {
+  addingTo = { id: state.activeBook, name: state.bookName };
+  addDialog.showModal();
+  $('#manual-address').focus();
+};
 $('#manual-address').onchange = () => {
   const address = parseAddress($('#manual-address').value.trim());
   if (address) $('#manual-address').value = checksumAddress(address);
 };
 $('#manual-form').onsubmit = event => {
   event.preventDefault();
+  if (!addingTo || addingTo.id !== state.activeBook || state.readOnly) return;
   try {
     const address = parseAddress($('#manual-address').value.trim());
     if (!address) throw new Error('Paste a full hexadecimal Ethereum address.');
@@ -241,8 +282,13 @@ async function openFile(file) {
   // review over it would leave the first to close the second on its way out,
   // and the file that arrived second would be quietly dropped.
   if (busy) { tell('Finishing the import you confirmed. Try that file again in a moment.'); return; }
+  if (pending) { tell('Finish reviewing these names before opening another file.'); return; }
+  const book = state.activeBook;
   try {
-    const { records, unnamed } = readBookFile(await file.text());
+    const text = await file.text();
+    if (book !== state.activeBook || state.readOnly) return tell('The address book changed. Open the file again to review it.');
+    if (pending || busy) return tell('Finish the current import before opening another file.');
+    const { records, unnamed } = readBookFile(text);
     review(records, { unnamed, what: file.name });
   } catch (error) {
     tell(error instanceof SyntaxError ? 'That file is not a 0xtagger export or a Safe address book.' : error);
@@ -388,23 +434,31 @@ async function readPending() {
 watchPending(changes => {
   if (changes.pendingImport?.newValue) readPending().catch(tell);
 });
-$('#cancel-import').onclick = () => { showReview(false); tell(''); };
+$('#cancel-import').onclick = () => { if (!busy) { showReview(false); tell(''); } };
 $('#confirm-import').onclick = async () => {
-  if (state.readOnly || !pending?.ready?.length) return;
-  const wanted = pending.ready;
-  busy = true; renderReview();
+  if (busy || state.readOnly || !pending?.ready?.length || pending.badScope) return;
+  const review = pending;
+  busy = true;
+  render();
+  $('#review').inert = true;
+  $('#confirm-import').textContent = 'Importing…';
   try {
-    const result = await rpc({ type: 'Import', records: wanted, book: pending.book });
+    const result = await rpc({ type: 'Import', records: review.ready, book: review.book });
+    if (pending !== review) return;
     showReview(false);
     tell(`${result.added.toLocaleString()} name${result.added === 1 ? '' : 's'} imported.`);
   } catch (error) {
     // The screen and what was left out stay exactly as they were; only the
     // comparison against the book is worth doing again.
-    tell(error?.status === 409 ? 'Some names changed. Review and import again.' : error);
+    if (pending === review) tell(error?.status === 409 ? 'Some names changed. Review and import again.' : error);
     // Everything the wait disabled comes back, not only the review: the book
     // picker is switched off while a write is in flight and had nothing to
     // switch it on again.
-  } finally { busy = false; render(); }
+  } finally {
+    $('#review').inert = false;
+    busy = false;
+    render();
+  }
 };
 
 tooltips();
