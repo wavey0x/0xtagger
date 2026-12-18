@@ -49,6 +49,11 @@
         <small class="muted" id="network-hint">Leave blank to use these names on all networks.</small>
       </div>
       <p id="review-summary" class="muted" role="status"></p>
+      <nav id="review-pages" aria-label="Review pages" hidden>
+        <span class="muted" role="status"></span>
+        <button id="previous-page" class="quiet" type="button">Previous</button>
+        <button id="next-page" class="quiet" type="button">Next</button>
+      </nav>
       <div class="table-scroll"><table aria-label="Names to import"><thead><tr><th>Name</th><th>Address</th><th>Network</th><th><span class="sr-only">Leave out</span></th></tr></thead><tbody id="review-rows"></tbody></table></div>
       <details id="review-invalid" hidden><summary></summary><ul></ul></details>
       <footer class="form-actions"><span class="spacer"></span><button id="cancel-import" type="button" class="quiet">Cancel</button><button id="confirm-import" type="button" class="primary"></button></footer>

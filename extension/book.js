@@ -84,7 +84,7 @@ function render(next = state) {
     const left = state.books.find(item => item.id === pending.book)?.name;
     showReview(false);
     tell(`Those names were for ${left || 'another address book'}. Import them again from here.`);
-  } else if (pending && !busy && (updated || pending.retry)) renderReview();
+  } else if (pending && !busy && (updated || pending.retry || pending.name !== state.bookName)) renderReview();
   search();
 }
 const keyOf = record => recordKey(record.address, record.scope);
@@ -460,11 +460,11 @@ function review(records, { unnamed = 0, what = '' } = {}) {
   // A file that named a network for nothing lands everywhere, and the network
   // is shown rather than asked about. Offering to change it is only honest
   // where the file itself said nothing either way.
-  const scoped = records.some(item => item.scope && item.scope !== 'global');
+  const scoped = records.some(item => item?.scope && item.scope !== 'global');
   // The book these names were read against. Confirming sends it back, so a
   // switch between reading the screen and pressing the button is refused
   // rather than quietly redirected.
-  pending = { records, unnamed, what, scoped, book: state.activeBook, left: new Set(), badScope: '' };
+  pending = { records, unnamed, what, scoped, book: state.activeBook, page: 0, left: new Set(), badScope: '' };
   showReview(true);
   $('#review-scope').hidden = scoped || !records.length;
   $('#review-network').value = '';
@@ -479,6 +479,7 @@ function review(records, { unnamed = 0, what = '' } = {}) {
 function renderReview() {
   if (!pending) return;
   pending.retry = false;
+  pending.name = state.bookName;
   $('#review-into').textContent = `Into ${state.bookName}${pending.what ? ` · ${pending.what}` : ''}`;
   // A network nobody can use is a correction to make, not a reason to throw
   // the screen away: the names stay on it and the button waits.
@@ -491,9 +492,40 @@ function renderReview() {
   // Left out by the row a name came in on. A position in a list that is worked
   // out again on every change names a different thing each time it changes.
   pending.choices = outcome.add;
+  renderReviewPage();
+  const said = [];
+  if (outcome.kept) said.push(`${outcome.kept} name${outcome.kept === 1 ? '' : 's'} you already have ${outcome.kept === 1 ? 'was' : 'were'} kept`);
+  if (pending.unnamed) said.push(`${pending.unnamed} unnamed row${pending.unnamed === 1 ? '' : 's'} skipped`);
+  if (!outcome.add.length && !outcome.kept) said.unshift('No names to import');
+  if (!outcome.add.length && outcome.kept && !outcome.invalid.length) said.unshift('All names are already in your book');
+  $('#review-summary').textContent = said.length ? `${said.join('. ')}.` : '';
+  const bad = $('#review-invalid');
+  bad.hidden = !outcome.invalid.length;
+  bad.querySelector('summary').textContent = `${outcome.invalid.length} row${outcome.invalid.length === 1 ? '' : 's'} could not be read`;
+  bad.querySelector('ul').replaceChildren(...outcome.invalid.map(item => {
+    const line = document.createElement('li');
+    line.textContent = `Row ${item.row}: ${item.reason[0].toLocaleLowerCase()}${item.reason.slice(1)}`;
+    return line;
+  }));
+  $('#review-network').setAttribute('aria-invalid', String(Boolean(pending.badScope)));
+  if (pending.badScope) $('#review-summary').textContent = pending.badScope;
+  updateSelection();
+}
+// Only the visible part of a large file needs checksums and controls.
+// The decision below always covers every page, including any exclusions.
+const PAGE_SIZE = 100;
+function renderReviewPage() {
+  const { choices } = pending;
+  pending.page = Math.max(0, Math.min(pending.page, Math.ceil(choices.length / PAGE_SIZE) - 1));
+  const first = pending.page * PAGE_SIZE;
+  const end = Math.min(first + PAGE_SIZE, choices.length);
+  $('#review-pages').hidden = choices.length <= PAGE_SIZE;
+  $('#review-pages span').textContent = `${(first + 1).toLocaleString()}–${end.toLocaleString()} of ${choices.length.toLocaleString()}`;
+  $('#previous-page').disabled = first === 0;
+  $('#next-page').disabled = end === choices.length;
   const focused = document.activeElement.closest('#review-rows tr')?.dataset.row;
-  $('#review .table-scroll').hidden = !outcome.add.length;
-  $('#review-rows').replaceChildren(...outcome.add.map(entry => {
+  $('#review .table-scroll').hidden = !choices.length;
+  $('#review-rows').replaceChildren(...choices.slice(first, end).map(entry => {
     const row = document.createElement('tr');
     row.dataset.row = entry.row;
     const name = document.createElement('td'); name.append(tagNames(entry));
@@ -523,24 +555,18 @@ function renderReview() {
     const row = Array.from($('#review-rows').rows).find(row => row.dataset.row === focused);
     (row?.querySelector('button') || $('#cancel-import')).focus({ preventScroll: true });
   }
-  const said = [];
-  if (outcome.kept) said.push(`${outcome.kept} name${outcome.kept === 1 ? '' : 's'} you already have ${outcome.kept === 1 ? 'was' : 'were'} kept`);
-  if (pending.unnamed) said.push(`${pending.unnamed} unnamed row${pending.unnamed === 1 ? '' : 's'} skipped`);
-  if (!outcome.add.length && !outcome.kept) said.unshift('No names to import');
-  if (!outcome.add.length && outcome.kept && !outcome.invalid.length) said.unshift('All names are already in your book');
-  $('#review-summary').textContent = said.length ? `${said.join('. ')}.` : '';
-  const bad = $('#review-invalid');
-  bad.hidden = !outcome.invalid.length;
-  bad.querySelector('summary').textContent = `${outcome.invalid.length} row${outcome.invalid.length === 1 ? '' : 's'} could not be read`;
-  bad.querySelector('ul').replaceChildren(...outcome.invalid.map(item => {
-    const line = document.createElement('li');
-    line.textContent = `Row ${item.row}: ${item.reason[0].toLocaleLowerCase()}${item.reason.slice(1)}`;
-    return line;
-  }));
-  $('#review-network').setAttribute('aria-invalid', String(Boolean(pending.badScope)));
-  if (pending.badScope) $('#review-summary').textContent = pending.badScope;
-  updateSelection();
 }
+// A new page begins at the first name. The controls stay at the top to
+// keep traversing pages possible without tabbing past every row.
+function turnPage(delta) {
+  const trigger = document.activeElement;
+  pending.page += delta;
+  renderReviewPage();
+  $('#review .table-scroll').scrollTop = 0;
+  if (trigger.disabled) $('#review-rows .drop').focus({ preventScroll: true });
+}
+$('#previous-page').onclick = () => turnPage(-1);
+$('#next-page').onclick = () => turnPage(1);
 // Excluding a single name does not change any of the other rows. Keep
 // focus, scroll position and the checksums already on screen.
 function updateSelection() {

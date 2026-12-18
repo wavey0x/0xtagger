@@ -869,6 +869,25 @@ test('installed extension: a file is reviewed before it lands, and a page cannot
     await book.locator('#cancel-import').click();
     await expect(book.locator('#review')).toBeHidden();
 
+    // Reviewing a page at a time must not limit the write to the visible
+    // page. The two exclusions belong to the original rows on either side.
+    const many = Array.from({ length: 101 }, (_, i) => ({
+      address: '0x' + (i + 1).toString(16).padStart(40, '0'), tags: [`Wallet ${i}`],
+    }));
+    await book.locator('#import-file').setInputFiles({
+      name: 'many.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(many)),
+    });
+    await book.getByRole('button', { name: 'Leave out Wallet 0', exact: true }).click();
+    await book.getByRole('button', { name: 'Next', exact: true }).click();
+    await book.getByRole('button', { name: 'Leave out Wallet 100', exact: true }).click();
+    await book.locator('#review-network').fill('8453');
+    await book.getByRole('button', { name: 'Import 99 names' }).click();
+    await expect(book.locator('#message')).toContainText('99 names imported');
+    const imported = await book.evaluate(async () =>
+      (await chrome.runtime.sendMessage({ type: 'State' })).result.state.records);
+    expect(imported.map(item => item.address).sort()).toEqual(many.slice(1, -1).map(item => item.address));
+    expect(imported.every(item => item.scope === 'eip155:8453')).toBe(true);
+
     // Both extension views load and run clean; a typo in either is a trial
     // that fails on its first morning.
     const popup = await context.newPage();

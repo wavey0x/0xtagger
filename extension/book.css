@@ -75,7 +75,10 @@ dialog .form-actions { margin-top: 18px; }
 #review .view-heading { margin-bottom: 3px; }
 #review h2 { font-size: 19px; letter-spacing: -.5px; outline: none; }
 #review-into,#review-summary { margin: 0 0 15px; overflow-wrap: anywhere; }
-#review .table-scroll { max-height: 48vh; overflow-y: auto; overscroll-behavior: contain; margin-inline: -20px; border-bottom: 1px solid var(--0xtagger-line); }
+#review-pages { display: flex; align-items: center; gap: 2px; margin: 0 -7px 8px 0; }
+#review-pages span { margin-right: auto; font-variant-numeric: tabular-nums; }
+#review-pages button { font-size: 12px; padding-inline: 7px; }
+#review .table-scroll { max-height: 48vh; overflow-y: auto; overscroll-behavior: contain; margin-inline: -20px; border-bottom: 1px solid var(--0xtagger-line); scroll-padding-top: 36px; }
 #review th { position: sticky; top: 0; z-index: 1; background: linear-gradient(var(--0xtagger-soft),var(--0xtagger-soft)), var(--0xtagger-panel); }
 #review th:nth-child(2) { width: 356px; }
 #review th:last-child { width: 118px; }
@@ -108,7 +111,7 @@ dialog .form-actions { margin-top: 18px; }
   .book { width: calc(100% - 32px); }
   th,td { padding-inline: 12px; }
   #review { padding: 16px; }
-  #review .table-scroll { margin-inline: -16px; }
+  #review .table-scroll { margin-inline: -16px; scroll-padding-top: 0; }
   #review table,#review tbody { display: block; }
   #review thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   #review tbody tr { display: grid; align-items: center; grid-template-columns: minmax(0,1fr) auto; padding: 10px 16px 6px; gap: 2px 8px; border-top: 1px solid var(--0xtagger-line); }
