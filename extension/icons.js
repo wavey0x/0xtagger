@@ -1,48 +1,26 @@
 import { COLORS, THEMES } from './colors.js';
 
-// Shared brand source: a tag with the name punched clean through, so one path
-// carries the mark on any ground. `npm run assets` exports both SVGs and
-// Chrome's PNG sizes.
+// Shared brand source: the tag button the extension paints on pages (TAG_ICON),
+// at toolbar weight, so the icon in the toolbar and the control on the page are
+// one tag. `npm run assets` exports the SVG and Chrome's PNG sizes.
 //
-// The mark is drawn twice. A point alone reads as a banner or a back arrow; the
-// eyelet is what makes it a tag, and it sits in the wedge, where no letter goes,
-// so it costs nothing. But its hole is 3.1 of 32 units across, so below
-// MARK_EYELET_MIN it renders as under two pixels of smudge that only blunts the
-// point. Small renders drop it, and the letters take back the clearance it held
-// — 12% larger at the sizes that need it most.
-export const MARK_EYELET_MIN = 20;
-
-const SLAB = 'M1 16L7 2H29a3 3 0 0 1 3 3V27a3 3 0 0 1-3 3H7Z';
-const EYELET = 'M5.3 14.45a1.55 1.55 0 1 0 0 3.1 1.55 1.55 0 1 0 0-3.1Z';
-// Knocked out at 74% beside the eyelet, and at 82% once it is gone.
-const GLYPHS_EYELET = 'M13.31 7.11a4.82 4.82 0 0 1 4.82 4.82v8.14a4.82 4.82 0 0 1-9.64 0v-8.14a4.82 4.82 0 0 1 4.82-4.82Z'
-  + 'M13.31 10.07a1.67 1.67 0 0 0-1.67 1.67v8.52a1.67 1.67 0 0 0 3.34 0v-8.52a1.67 1.67 0 0 0-1.67-1.67Z'
-  + 'M20.35 13.04H24.2l.97 1.97.96-1.97h3.85l-2.89 5.92 2.89 5.93h-3.85l-.96-1.97-.97 1.97h-3.85l2.89-5.93Z';
-const GLYPHS_PLAIN = 'M11.93 6.16a5.33 5.33 0 0 1 5.33 5.33v9.02a5.33 5.33 0 0 1-10.66 0v-9.02a5.33 5.33 0 0 1 5.33-5.33Z'
-  + 'M11.93 9.44a1.85 1.85 0 0 0-1.85 1.85v9.42a1.85 1.85 0 0 0 3.7 0v-9.42a1.85 1.85 0 0 0-1.85-1.85Z'
-  + 'M19.72 12.72H23.98l1.07 2.19 1.07-2.19h4.26l-3.2 6.56 3.2 6.56h-4.26l-1.07-2.19-1.07 2.19h-4.26l3.2-6.56Z';
-
-// Even-odd stacks the three rings in one path: tag, letters, the zero's counter.
-// Punching the letters through rather than painting them is what lets one fill
-// work on either ground: the letters are always the colour behind the mark.
-const mark = (color, shape) => `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
-  <path fill="${color}" fill-rule="evenodd" d="${shape}"/>
-</svg>`;
-export const brandMark = (color = COLORS.accent) => mark(color, SLAB + EYELET + GLYPHS_EYELET);
-export const brandMarkPlain = (color = COLORS.accent) => mark(color, SLAB + GLYPHS_PLAIN);
+// One drawing serves every size: at 16px the stroke is still 1.7px and the
+// eyelet 2.3px across, so nothing has to be dropped for the toolbar.
+const TAG = '<path d="M4 4H16L28 16 16 28 4 16Z" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linejoin="round"/>'
+  + '<circle cx="10" cy="10" r="2.3" fill="currentColor"/>';
+const mark = attributes => `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"${attributes}</svg>`;
+export const brandMark = (color = COLORS.accent) => mark(` color="${color}">${TAG}`);
 
 // The popup and the book show the mark through <img>, which cannot reach the
 // custom properties on the surface around it, so the file carries the switch.
-const themed = shape => `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
-  <style>path { fill: ${COLORS.accent} } @media (prefers-color-scheme: dark) { path { fill: ${THEMES.dark.accent} } }</style>
-  <path fill-rule="evenodd" d="${shape}"/>
-</svg>`;
-export const THEMED_MARK = themed(SLAB + EYELET + GLYPHS_EYELET);
-export const THEMED_MARK_PLAIN = themed(SLAB + GLYPHS_PLAIN);
+export const THEMED_MARK = mark(`>
+  <style>svg { color: ${COLORS.accent} } @media (prefers-color-scheme: dark) { svg { color: ${THEMES.dark.accent} } }</style>
+  ${TAG}
+`);
 
 // The editor paints onto websites, where the surface is settled at run time and
 // may be overridden, so its mark follows the property rather than a fixed hex.
-export const EDITOR_MARK = brandMarkPlain('var(--0xtagger-accent)');
+export const EDITOR_MARK = mark(` style="color:var(--0xtagger-accent)">${TAG}`);
 
 // Small outline glyphs shared by 0xtagger's UI.
 export const TAG_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="tag-body" d="M2 2h5l7 7-5 5-7-7Z"/><circle cx="5" cy="5" r=".8"/></svg>';
