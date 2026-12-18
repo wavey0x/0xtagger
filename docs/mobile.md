@@ -9,7 +9,7 @@ Open your server book in a mobile browser or add it to your Home Screen. Edits g
 1. Choose **Open on phone** in the desktop address book and scan the code with your camera, or open the book’s HTTPS URL directly. The code contains only the URL.
 2. At **Book key**, autofill the same key you use in the web book on desktop. Save it once in a synced password manager for the book’s HTTPS address. If it asks for a username, use `0xtagger`.
 
-Your phone needs access to the same server. If you use Tailscale, connect to your private network. A laptop’s localhost address and a book saved only in the extension stay on that device.
+Your phone needs [private HTTPS access](../INSTALL.md#keep-a-book-on-a-server) to the server. On a phone, `localhost` points to the phone itself. Books saved only in the extension stay in that browser.
 
 ## Add to Home Screen
 

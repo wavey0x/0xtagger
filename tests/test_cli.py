@@ -73,7 +73,6 @@ def served():
 
 
 def test_a_book_must_be_configured_and_reached_over_https():
-    """No default: one person's tailnet hostname is not everyone's book."""
     with pytest.raises(SystemExit) as refused:
         cli.lookup([ADDRESS])
     assert str(cli.config_home() / 'config.json') in str(refused.value)

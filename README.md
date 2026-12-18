@@ -50,8 +50,7 @@ In a second terminal, issue a writer key for the extension. Paste the private li
 uv run 0xtagger keys create extension --role writer --connect-url http://127.0.0.1:8712
 ```
 
-For a private browser view of that same book, [serve it through Tailscale](INSTALL.md#browse-privately-through-tailscale).
-Open the book URL and enter a separate reader or writer key. Each named key can be revoked independently.
+[Open the web book](INSTALL.md#open-the-web-book) with a separate reader or writer key. You can revoke each key independently. For access from another device, [set up HTTPS](INSTALL.md#keep-a-book-on-a-server).
 
 ![The compact editor adding a tag directly to a transfer list](docs/images/editor.png)
 

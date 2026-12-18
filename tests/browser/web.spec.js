@@ -114,7 +114,7 @@ test('hosted book: cross-origin writes fail and a forged remote identity has no 
     }, { base, address: '0x' + '78'.repeat(20) });
     expect(result).toBe('refused');
     expect((await (await api.get(base + '/tags')).json()).records).toEqual(before);
-    const denied = await request.newContext({ extraHTTPHeaders: { 'Tailscale-User-Login': 'other@example.com' } });
+    const denied = await request.newContext({ extraHTTPHeaders: { 'X-Forwarded-User': 'other@example.com' } });
     try {
       expect((await denied.get(base + '/')).status()).toBe(200);
       expect((await denied.get(base + '/tags')).status()).toBe(401);

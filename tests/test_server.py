@@ -29,7 +29,7 @@ def test_live_key_lifecycle_and_write_roles(tmp_path, capsys):
     assert all(key.encode() not in path.read_bytes() for key in [reader, writer])
     with pytest.raises(SystemExit):
         manage('create', 'claw', '--role', 'writer')
-    identity = {'Tailscale-User-Login': 'owner', 'Origin': 'https://book.example'}
+    identity = {'X-Forwarded-User': 'owner', 'Origin': 'https://book.example'}
     headers = dict(identity, Authorization=f'Bearer {reader}')
     write = {'tags': ['Scoped'], 'version': None}
     routes = [('put', f'/tags/global/{ADDRESS}', write),

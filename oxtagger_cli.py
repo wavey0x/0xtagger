@@ -109,8 +109,7 @@ def configured(key: str):
 
 
 def book_url() -> str:
-    """The book this machine is pointed at. No default: a book is personal, and
-    one person's tailnet hostname has no business in everyone's checkout."""
+    """Read this machine's book URL from the environment or client configuration."""
     raw = os.environ.get("OXTAGGER_BOOK_URL") or configured("book_url")
     if not raw:
         raise Unconfigured(

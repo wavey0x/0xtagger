@@ -78,7 +78,7 @@ tags.example.com {
 }
 ```
 
-Use a reachable hostname and valid certificate. If serving under a path, strip the path prefix at the proxy. Requests reject redirects, so use the API's final URL.
+Use a hostname and certificate your devices trust. For private access, restrict the proxy to those devices. If serving under a path, strip the path prefix at the proxy. Clients reject redirects, so use the final URL.
 
 ### Issue and revoke keys
 
@@ -101,15 +101,17 @@ Switching books leaves the contents of each one intact. To rename a book, open t
 
 For a book kept on a server, sync is a read-only snapshot pull, asked for where you are about to look at the book: opening the popup, switching to it, a page coming back to the front, opening an editor, and startup — at most once a minute however many of those arrive together, plus a five-minute backstop and the manual refresh. The pull is conditional, so a book that has not changed answers in a few hundred bytes and nothing downstream is told anything. A book kept on this device is never pulled, since nothing else writes it. Failed pulls keep the previous copy. An explicit save is the only operation that changes a book; saving to a server book needs that server. Conflicting or failed saves preserve the draft. A confirmed import travels in one atomic request, with a limit of 5,000 changes.
 
-## Browse privately through Tailscale
+### Open the web book
 
-Keep the helper on loopback and forward a private HTTPS path to it:
+On the server, create a dedicated browser key. Use `--role reader` for read-only access or `--role writer` to edit records.
 
 ```sh
-tailscale serve --bg --https=443 --set-path=/0xtagger/ http://127.0.0.1:8712
+uv run 0xtagger keys create web --role reader
 ```
 
-Open the ordinary book URL and enter a dedicated key saved in your password manager. The hosted page keeps the key and records in tab memory. Use the lock button or reload the tab to clear both and return to the key prompt. An open tab can search its last snapshot through an outage. Tailscale grants control network reachability. The API checks the book key on every request for records and requires a writer key on every mutation, through every route.
+Open [the local book](http://127.0.0.1:8712/) on the same machine or use its [HTTPS address](#keep-a-book-on-a-server) from another device. Enter the key on the book page.
+
+The tab keeps the key and records in memory. You can search the last snapshot during an outage. Choose **Lock address book** or reload the page to clear both the key and the records.
 
 ## Look an address up from the terminal
 
@@ -129,7 +131,7 @@ Install it so it runs from anywhere, then tell it where your book is:
 ```sh
 uv tool install --editable .
 mkdir -p ~/.config/0xtagger
-echo '{"book_url": "https://machine.your-tailnet.ts.net/0xtagger"}' > ~/.config/0xtagger/config.json
+echo '{"book_url": "https://tags.example.com"}' > ~/.config/0xtagger/config.json
 ```
 
 There is no default book: a book is personal, and the URL belongs on the
@@ -250,4 +252,4 @@ On Linux, run `npx playwright install-deps chromium` before `npm run browser:ins
 
 `npm run screenshots` reproduces the README examples using sample data and the actual extension. All extension colors live in `extension/colors.js`, including the light/dark palettes, accent tints, and toolbar states. After changing that palette or the mark in `extension/icons.js`, run `npm run assets` to regenerate the shared stylesheet, wordmark SVG, and toolbar PNGs, then reload the extension.
 
-The app is in active development. Prefer hard cutovers over migrations and compatibility layers; see [AGENTS.md](AGENTS.md).
+The app is in active development. Prefer hard cutovers over migrations and compatibility layers.
