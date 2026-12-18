@@ -18,8 +18,6 @@ const SHORT = 'data-0xtagger-short';
 const STYLE = 'data-0xtagger-style';
 const WEIGHT = 'data-0xtagger-weight';
 const PAINT = 'data-0xtagger-paint';
-// What our own button may never be put inside, whatever is being annotated.
-const INTERACTIVE = 'a[href],button,[role="button"]';
 const abbreviate = address => `${address.slice(0, 6)}…${address.slice(-4)}`;
 
 export async function createPageController({
@@ -131,7 +129,35 @@ export async function createPageController({
   // A rescan replaces the box whenever the site rebuilds it; until one happens,
   // the match itself is always still there to fall back on.
   const shownOn = target => (target.display?.isConnected ? target.display : target.element);
-  function addEditButton(target) {
+  function buttonPosition(target) {
+    // The glyph may follow the display wherever it stays on the same line: in
+    // inline flow, or as the next item on a flex row. Anything else — a block,
+    // a cell, a column or a grid — would give it a line of its own, so there it
+    // goes inside the box that shows the address. Its SVG lives in a shadow
+    // root and so contributes no text to the site's own copy sources.
+    const shown = shownOn(target);
+    const anchor = shown === target.element ? (target.element.closest('a[href]') || target.element) : shown;
+    // A control an adapter vouched for is still a control: putting our own
+    // button inside it would nest one button in another, and hand its presses
+    // to whatever the control does. It goes after the control, wherever that
+    // leaves it.
+    const vouched = adapter.allowed ? anchor.closest(adapter.allowed) : null;
+    if (vouched) return { after: vouched };
+    // A box that clips what overflows it — a truncating cell — would swallow the
+    // glyph, so there it goes beside the box rather than inside it.
+    const carries = box => {
+      const style = win.getComputedStyle(box);
+      return style.display.startsWith('inline') || style.overflow !== 'visible' || row(box.parentElement);
+    };
+    // Annotating a name inside a link leaves the glyph inside the link, which
+    // is a button nested in one more thing that answers a press. Where the row
+    // can carry it beside the link, that is where it goes. Where it cannot, a
+    // glyph on a line of its own is the worse of the two, so it stays put.
+    const link = anchor.closest('a[href]');
+    if (link && link !== anchor && carries(link)) return { after: link };
+    return carries(anchor) ? { after: anchor } : { inside: anchor };
+  }
+  function addEditButton(target, position) {
     const slot = doc.createElement('span');
     slot.setAttribute(UI_ATTRIBUTE, '');
     slot.setAttribute('data-0xtagger-edit', '');
@@ -161,45 +187,9 @@ export async function createPageController({
       open(targets.get(target.element), { toggle: true, trusted: event.isTrusted });
     };
     root.append(button);
-    if (target.nameLine) {
-      target.nameLine.append(slot);
-      target.editButton = slot;
-      return;
-    }
-    // The glyph may follow the display wherever it stays on the same line: in
-    // inline flow, or as the next item on a flex row. Anything else — a block,
-    // a cell, a column or a grid — would give it a line of its own, so there it
-    // goes inside the box that shows the address. Its SVG lives in a shadow
-    // root and so contributes no text to the site's own copy sources.
-    const shown = shownOn(target);
-    const anchor = shown === target.element ? (target.element.closest('a[href]') || target.element) : shown;
-    // A control an adapter vouched for is still a control: putting our own
-    // button inside it would nest one button in another, and hand its presses
-    // to whatever the control does. It goes after the control, wherever that
-    // leaves it.
-    const vouched = adapter.allowed ? anchor.closest(adapter.allowed) : null;
-    if (vouched) {
-      vouched.after(slot);
-      target.editButton = slot;
-      return;
-    }
-    // A box that clips what overflows it — a truncating cell — would swallow the
-    // glyph, so there it goes beside the box rather than inside it.
-    const carries = box => {
-      const style = win.getComputedStyle(box);
-      return style.display.startsWith('inline') || style.overflow !== 'visible' || row(box.parentElement);
-    };
-    // Annotating a name inside a link leaves the glyph inside the link, which
-    // is a button nested in one more thing that answers a press. Where the row
-    // can carry it beside the link, that is where it goes. Where it cannot, a
-    // glyph on a line of its own is the worse of the two, so it stays put.
-    const link = anchor.closest('a[href]');
-    if (link && link !== anchor && carries(link)) {
-      link.after(slot);
-      target.editButton = slot;
-      return;
-    }
-    if (carries(anchor)) anchor.after(slot); else anchor.append(slot);
+    if (target.nameLine) target.nameLine.append(slot);
+    else if (position.after) position.after.after(slot);
+    else position.inside.append(slot);
     target.editButton = slot;
   }
   function remove(element) {
@@ -226,11 +216,43 @@ export async function createPageController({
   function recordFor(target) {
     return target.network && book.get(recordKey(target.address, target.network)) || book.get(recordKey(target.address));
   }
-  function paint(target) {
-    if (target.element.getAttribute(ADDRESS) !== target.address) target.element.setAttribute(ADDRESS, target.address);
+  // Measure a whole batch before touching the DOM. Reading display or overflow
+  // after inserting each glyph forces the browser to lay out a long table once
+  // per row. Only clipping depends on the adapter's *annotated* styles.
+  function prepare(target) {
     const tag = target.naming !== false && !hiddenTags.has(recordKey(target.address, target.network)) &&
       recordFor(target)?.tags[0];
-    if (tag && target.nameBefore?.isConnected) {
+    const separate = tag && target.nameBefore?.isConnected;
+    if (!separate && target.nameLine) target.display = displayBox(target.element, target.address);
+    const place = !state.readOnly && !separate && (!target.editButton?.isConnected || target.nameLine)
+      ? buttonPosition(target) : null;
+    const trailer = tag && adapter.subject && target.element.matches(adapter.subject)
+      ? abbreviate(checksumAddress(target.address)) : null;
+    const shown = shownOn(target);
+    const size = trailer && !shown.style.getPropertyValue('--0xtagger-size') && win.getComputedStyle(shown).fontSize;
+    return { target, tag, separate, place, trailer, size };
+  }
+  function paint(items) {
+    const batch = Array.from(items, prepare);
+    for (const item of batch) annotate(item);
+    // A clipping box's own ellipsis has zero font size. Give the name its
+    // own ellipsis there, leaving names clipped by an ancestor inline.
+    const clips = batch.map(({ target, tag, trailer }) => {
+      if (!tag || trailer) return null;
+      const shown = shownOn(target);
+      const style = win.getComputedStyle(shown);
+      if (!['hidden', 'clip'].includes(style.overflowX)) return null;
+      return shown.getAttribute(CLIP) || (style.display.startsWith('inline') ? 'inline' : 'block');
+    });
+    batch.forEach(({ target }, index) => {
+      const shown = shownOn(target);
+      if (!clips[index]) shown.removeAttribute(CLIP);
+      else if (shown.getAttribute(CLIP) !== clips[index]) shown.setAttribute(CLIP, clips[index]);
+    });
+  }
+  function annotate({ target, tag, separate, place, trailer, size }) {
+    if (target.element.getAttribute(ADDRESS) !== target.address) target.element.setAttribute(ADDRESS, target.address);
+    if (separate) {
       if (!target.nameLine?.isConnected) {
         // A site may copy its row's HTML while rebuilding it. That copies our
         // visible line but not the edit button's shadow root, so replace any
@@ -249,12 +271,11 @@ export async function createPageController({
     } else if (target.nameLine) {
       target.nameLine.remove();
       target.nameLine = null;
-      target.display = displayBox(target.element, target.address);
     }
     if (state.readOnly) {
       target.editButton?.remove();
       target.editButton = null;
-    } else if (!target.editButton?.isConnected) addEditButton(target);
+    } else if (!target.editButton?.isConnected) addEditButton(target, place);
     const shown = shownOn(target);
     if (shown !== target.element) {
       target.element.removeAttribute(TAG); target.element.removeAttribute(SHORT); target.element.removeAttribute(CLIP);
@@ -266,28 +287,12 @@ export async function createPageController({
       else button.removeAttribute('aria-description');
     }
     if (tag) {
-      const trailer = adapter.subject && target.element.matches(adapter.subject)
-        ? abbreviate(checksumAddress(target.address)) : null;
-      // A name stands in for the address, so it is set in the type the address
-      // was set in. Read before the attribute below hides the evidence behind
-      // our own font-size: 0, and once per element for the same reason.
-      if (trailer && !shown.style.getPropertyValue('--0xtagger-size')) {
-        shown.style.setProperty('--0xtagger-size', win.getComputedStyle(shown).fontSize);
-      }
-      const flow = shown.getAttribute(CLIP) ||
-        (win.getComputedStyle(shown).display.startsWith('inline') ? 'inline' : 'block');
+      if (size) shown.style.setProperty('--0xtagger-size', size);
       // Preserve native nodes and copy sources; CSS substitutes only their
       // visible glyphs with the shared custom-tag typography.
       if (shown.getAttribute(TAG) !== tag) shown.setAttribute(TAG, tag);
       if (trailer) { if (shown.getAttribute(SHORT) !== trailer) shown.setAttribute(SHORT, trailer); }
       else shown.removeAttribute(SHORT);
-      // Hiding native text also zeroes a clipping box's own ellipsis. Let the
-      // replacement text draw it at its normal size. An inline name clipped by
-      // an ancestor stays inline so that ancestor can trim through its text.
-      // Read after tagging: an adapter may constrain only annotated displays.
-      const clips = !trailer && ['hidden', 'clip'].includes(win.getComputedStyle(shown).overflowX);
-      if (clips) shown.setAttribute(CLIP, flow);
-      else shown.removeAttribute(CLIP);
       const description = `0xtagger: ${tag}`;
       if (!target.element.hasAttribute('aria-description') || target.description === target.element.getAttribute('aria-description')) {
         if (target.element.getAttribute('aria-description') !== description) target.element.setAttribute('aria-description', description);
@@ -318,7 +323,7 @@ export async function createPageController({
     return { element, address, network, naming: item.naming !== false,
       display: displayBox(element, address), nameBefore: adapter.nameBefore?.(element) };
   }
-  function scan(root) {
+  function scan(root, refresh) {
     // Frameworks can clone our host but not its shadow button. An empty clone
     // still takes space beside the name; only the live control should remain.
     for (const slot of query(root, '[data-0xtagger-edit]')) if (!slot.shadowRoot) slot.remove();
@@ -350,7 +355,7 @@ export async function createPageController({
       // that writes the same text back can be told from one that does not.
       target.text = element.textContent.trim();
       targets.set(element, target);
-      paint(target);
+      refresh.add(element);
     }
   }
   // The names this website keeps about addresses, for the trusted view to
@@ -448,7 +453,9 @@ export async function createPageController({
         for (let parent = root.parentNode; parent; parent = parent.parentNode) if (roots.has(parent)) return false;
         return true;
       });
-      for (const root of branches) scan(root);
+      const refresh = new Set();
+      for (const root of branches) scan(root, refresh);
+      paint([...refresh].map(element => targets.get(element)).filter(Boolean));
       for (const element of [...targets.keys()]) if (!element.isConnected) remove(element);
       if (editorTarget) {
         const live = targets.get(editorTarget.element);
@@ -574,7 +581,7 @@ export async function createPageController({
         const view = visibility();
         if (!view.available || !view.enabled) return;
         if (view.hidden) hiddenTags.delete(key); else hiddenTags.add(key);
-        for (const item of targets.values()) if (recordKey(item.address, item.network) === key) paint(item);
+        paint([...targets.values()].filter(item => recordKey(item.address, item.network) === key));
         reportCounts();
         position();
       },
@@ -621,7 +628,7 @@ export async function createPageController({
     if (editor) editor.updateState(next);
     if (switched) { clear(); schedule(); }
     else if (!paused && health.status === 'ready') {
-      for (const target of targets.values()) paint(target);
+      paint(targets.values());
       reportCounts();
     }
   }
@@ -637,7 +644,7 @@ export async function createPageController({
     if (record) book.set(key, record); else book.delete(key);
     if (editor) editor.updateState(state);
     if (!paused && health.status === 'ready') {
-      for (const target of targets.values()) if (target.address === address) paint(target);
+      paint([...targets.values()].filter(target => target.address === address));
       reportCounts();
     }
     return true;
