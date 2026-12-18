@@ -3,7 +3,24 @@ import { parseAddress, recordKey, readBookFile, reviewImport, sourceName, search
 import { compareScopes, scopeName } from './networks.js';
 import { addressIdentity, checksumAddress } from './checksum.js';
 import { createEditor, editorStyles } from './editor.js';
-import { BOOK_ICON, CHEVRON_ICON, CLOSE_ICON, COPY_ICON, EXPORT_ICON, FILTER_ICON, IMPORT_ICON, LOCK_ICON, NOTE_ICON, PENCIL_ICON, PLUS_ICON, SEARCH_ICON, TRASH_ICON, confirmCopied, networkMark, walletMark } from './icons.js';
+import { bookSharing } from './book-share.js';
+import { BOOK_ICON, CHEVRON_ICON, CLOSE_ICON, COPY_ICON, EXPORT_ICON, FILTER_ICON, IMPORT_ICON, LOCK_ICON, MORE_ICON, NOTE_ICON, PASTE_ICON, PENCIL_ICON, PLUS_ICON, QR_ICON, SEARCH_ICON, TRASH_ICON, confirmCopied, networkMark, walletMark } from './icons.js';
+
+const touch = matchMedia('(pointer: coarse)');
+// On iOS the keyboard shrinks the visual viewport but the layout viewport
+// still includes the keyboard. Keep sign-in and modal actions in the visible portion.
+const viewport = window.visualViewport;
+if (touch.matches && viewport) {
+  const fit = () => {
+    const style = document.documentElement.style;
+    const zoomed = viewport.scale !== 1;
+    style.setProperty('--viewport-top', (zoomed ? 0 : viewport.offsetTop) + 'px');
+    style.setProperty('--viewport-bottom', (zoomed ? 0 : Math.max(0, innerHeight - viewport.height - viewport.offsetTop)) + 'px');
+  };
+  viewport.addEventListener('resize', fit);
+  viewport.addEventListener('scroll', fit);
+  fit();
+}
 
 export async function startBook({ rpc, watchBook, watchPending = () => {}, watchSearch = () => {}, manageBooks = false }) {
 let state = emptyState;
@@ -19,6 +36,43 @@ const tell = (message, success = false) => {
   $('#message').textContent = message?.message || String(message || '');
 };
 const searchField = $('#search');
+const sharing = bookSharing(rpc, tell);
+const compact = matchMedia('(max-width: 720px)');
+const options = $('#options-dialog');
+const closeOptions = () => options.close();
+dismissDialog(options, closeOptions);
+options.querySelector('button').innerHTML = CLOSE_ICON;
+options.querySelector('button').onclick = closeOptions;
+$('#options').onclick = () => options.showModal();
+function arrangeTools() {
+  if (options.open) closeOptions();
+  if (compact.matches) options.append($('#book-options'));
+  else $('.book-actions').prepend($('#book-options'));
+  searchField.placeholder = compact.matches ? 'Search tags or address' : 'Search tags or paste an address';
+}
+compact.addEventListener('change', arrangeTools);
+arrangeTools();
+// A phone can paste a wallet without the app ever inspecting the clipboard
+// on launch, on focus, or on return from another app.
+const paste = $('#paste-address');
+const pasteMessage = $('#paste-message');
+paste.hidden = !touch.matches || !navigator.clipboard?.readText;
+paste.onclick = async () => {
+  const book = state.activeBook;
+  const query = searchField.value;
+  let text;
+  try { text = await navigator.clipboard.readText(); } catch {}
+  if (book !== state.activeBook || query !== searchField.value || editor || pending || $('dialog[open]')) return;
+  const address = parseAddress(text?.trim());
+  if (address) {
+    clearFilters();
+    searchField.value = checksumAddress(address);
+    newSearch();
+  } else {
+    searchField.focus();
+    pasteMessage.textContent = text === undefined ? 'Touch and hold the search field to paste.' : 'Copy a full 0x address first.';
+  }
+};
 const networkFilter = $('#by-network');
 const sourceFilter = $('#by-source');
 const manualNetwork = networkPicker($('#network'), 'Network');
@@ -30,6 +84,7 @@ $('#location').insertAdjacentHTML('beforeend', CHEVRON_ICON);
 $('.search-field').insertAdjacentHTML('afterbegin', SEARCH_ICON);
 for (const [id, svg] of Object.entries({
   import: IMPORT_ICON, export: EXPORT_ICON, lock: LOCK_ICON, filter: FILTER_ICON, 'remove-book': TRASH_ICON,
+  options: MORE_ICON, 'paste-address': PASTE_ICON,
   'add-address': PLUS_ICON, 'reset-query': CLOSE_ICON, 'close-add': CLOSE_ICON, 'close-remove': CLOSE_ICON,
 })) $('#'+id).insertAdjacentHTML('afterbegin', svg);
 const shadow = $('#editor-host').attachShadow({ mode: 'open' });
@@ -88,6 +143,7 @@ function render(next = state) {
     tell(`Those names were for ${left || 'another address book'}. Import them again from here.`);
   } else if (pending && !busy && (updated || pending.retry || pending.name !== state.bookName)) renderReview();
   search();
+  sharing.update(state);
 }
 const keyOf = record => recordKey(record.address, record.scope);
 function indexBook(next, reset) {
@@ -125,11 +181,12 @@ function clearFilters() {
 }
 $('#filter').onclick = () => {
   showFilters($('#filters').hidden);
-  if (!$('#filters').hidden) networkFilter.focus();
+  if (!touch.matches && !$('#filters').hidden) networkFilter.focus();
 };
 networkFilter.onchange = sourceFilter.onchange = newSearch;
 $('#reset-filters').onclick = () => {
-  clearFilters(); newSearch(); searchField.focus();
+  clearFilters(); newSearch();
+  if (!touch.matches) searchField.focus();
 };
 function networkLabel(scope) {
   const tag = document.createElement('span');
@@ -200,7 +257,8 @@ function matchedName(record) {
   if (query && !parseAddress(query)) return matchName(record, query)?.name;
 }
 function bookRow(record) {
-  const { display: displayAddress, seed } = addressIdentity(record.address);
+  const identity = addressIdentity(record.address);
+  const { display: displayAddress, seed } = identity;
   const row = document.createElement('tr');
   row.dataset.key = keyOf(record);
   row.innerHTML = '<td class="tag-cell"><button class="record"></button></td><td class="address-cell"><div class="address-value"><code class="address-full"></code><button class="address-toggle" aria-expanded="false"><code class="address-short"></code></button></div></td><td class="network-cell"></td><td class="source-cell"></td>';
@@ -262,10 +320,17 @@ function bookRow(record) {
       expand(true);
       const range = document.createRange(); range.selectNodeContents(row.querySelector('.address-full'));
       getSelection().removeAllRanges(); getSelection().addRange(range);
-      tell('Address selected. Copy it with your keyboard.');
+      tell('Address selected. Use Copy on your device.');
     }
   };
-  row.querySelector('.address-value').append(copy);
+  const qr = document.createElement('button');
+  qr.className = 'quiet icon qr';
+  qr.innerHTML = QR_ICON;
+  qr.setAttribute('aria-label', `Show QR code for ${record.tags[0]} on ${scopeName(record.scope)}, ${displayAddress}`);
+  qr.setAttribute('aria-haspopup', 'dialog');
+  qr.dataset.tip = 'Show QR code';
+  qr.onclick = () => sharing.wallet(row, record, identity);
+  row.querySelector('.address-value').append(copy, qr);
   (state.readOnly ? copy : open).dataset.primary = '';
   return row;
 }
@@ -307,7 +372,7 @@ function showResults(matches, typing) {
     results.replaceChildren(...rows);
     if (key) {
       const row = rows.find(item => item.dataset.key === key);
-      const action = current.matches('.copy') ? '.copy' : current.matches('.address-toggle') ? '.address-toggle' : '[data-primary]';
+      const action = ['.copy', '.qr', '.address-toggle'].find(selector => current.matches(selector)) || '[data-primary]';
       (row?.querySelector(action) || searchField).focus({ preventScroll: true });
     }
   }
@@ -431,6 +496,7 @@ $('#copy-in').onclick = async () => {
   } finally { busy = false; render(); }
 };
 function newSearch() {
+  pasteMessage.textContent = '';
   // The toolbar stays in reach in a long book. A new query starts at its
   // first result even if the previous one was scrolled a long way down.
   const panel = $('.book-panel');
@@ -522,6 +588,11 @@ $('#manual-address').oninput = event => {
   const address = parseAddress(input.value.trim());
   if (address && !event.isComposing && input.selectionEnd === input.value.length) input.value = checksumAddress(address);
 };
+$('#manual-address').onkeydown = event => {
+  if (event.key !== 'Enter' || event.isComposing) return;
+  event.preventDefault();
+  $('#manual-form').requestSubmit();
+};
 $('#manual-form').onsubmit = event => {
   event.preventDefault();
   if (!addingTo || addingTo.id !== state.activeBook || state.readOnly) return;
@@ -572,7 +643,7 @@ async function openFile(file) {
     tell(error instanceof SyntaxError ? 'That file is not a 0xtagger export or a Safe address book.' : error);
   }
 }
-$('#import').onclick = () => $('#import-file').click();
+$('#import').onclick = () => { closeOptions(); $('#import-file').click(); };
 $('#import-file').onchange = event => {
   const [file] = event.target.files;
   event.target.value = '';
@@ -603,6 +674,7 @@ addEventListener('drop', event => {
   else openFile(files[0]);
 });
 $('#export').onclick = () => {
+  closeOptions();
   const blob = new Blob([JSON.stringify({ records: state.records }, null, 2) + '\n'], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a'); link.href = url; link.download = '0xtagger-book.json'; link.click();
@@ -623,7 +695,7 @@ function showReview(on) {
     pending = null;
     $('#review-rows').replaceChildren();
     $('#review-invalid').open = false;
-    (state.readOnly ? $('#search') : $('#import')).focus({ preventScroll: true });
+    (compact.matches ? $('#options') : state.readOnly ? $('#search') : $('#import')).focus({ preventScroll: true });
     readPending().catch(tell);
   }
 }
@@ -824,6 +896,6 @@ finally {
     search();
   }
   $('.book').hidden = false;
-  (pending ? $('#review h2') : $('#search')).focus({ preventScroll: true });
+  if (pending || !touch.matches) (pending ? $('#review h2') : $('#search')).focus({ preventScroll: true });
 }
 }

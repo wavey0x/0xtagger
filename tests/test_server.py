@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
+from urllib.parse import urljoin
 
 from fastapi.testclient import TestClient
 import pytest
@@ -61,6 +62,25 @@ def test_hosted_ui_ships_its_assets_but_no_private_or_extension_files(tmp_path):
         assert nobody.get('/tags').status_code == 401
         for asset in WEB_ASSETS:
             assert nobody.get('/' + asset).status_code == 200
+
+
+def test_installed_app_stays_on_its_book_without_carrying_credentials(tmp_path):
+    with TestClient(fixture_book(tmp_path / 'book.sqlite3')) as client:
+        page = client.get('/')
+        assert 'rel="manifest" href="book.webmanifest"' in page.text
+        response = client.get('/book.webmanifest')
+        assert response.headers['content-type'].startswith('application/manifest+json')
+        manifest = response.json()
+        assert TOKEN not in response.text
+        for prefix in ['https://book.example/', 'https://book.example:8443/private/book/']:
+            base = urljoin(prefix, 'book.webmanifest')
+            assert urljoin(base, manifest['start_url']) == prefix
+            assert urljoin(base, manifest['scope']) == prefix
+            for icon in manifest['icons']:
+                assert urljoin(base, icon['src']).startswith(prefix)
+                assert client.get('/' + icon['src']).headers['content-type'] == 'image/png'
+        assert client.get('/tags').status_code == 401
+        assert client.get('/tags', headers=HEADERS).headers['Cache-Control'] == 'no-store'
 
 
 @pytest.fixture

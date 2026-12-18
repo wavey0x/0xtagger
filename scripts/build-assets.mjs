@@ -29,19 +29,34 @@ await writeFile(new URL('../extension/icons/mark.svg', import.meta.url), THEMED_
 const browser = await chromium.launch({ ...browserOptions, channel: 'chromium' });
 try {
   const page = await browser.newPage();
-  for (const [name, color, sizes] of [['mark', COLORS.iconAccent, [16, 24, 32, 48, 128]], ['mark-idle', COLORS.iconIdle, [16, 24, 32, 48]]]) {
-    for (const size of sizes) {
-      const svg = brandMark(color);
-      const data = await page.evaluate(async ({ svg, size }) => {
-        const image = new Image();
-        image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
-        await image.decode();
-        const canvas = document.createElement('canvas');
-        canvas.width = canvas.height = size;
-        canvas.getContext('2d').drawImage(image, 0, 0, size, size);
-        return canvas.toDataURL('image/png').split(',')[1];
-      }, { svg, size });
-      await writeFile(new URL(`../extension/icons/${name}-${size}.png`, import.meta.url), Buffer.from(data, 'base64'));
-    }
+  async function render(name, size, color, tile) {
+    const data = await page.evaluate(async ({ svg, size, tile, top, bottom }) => {
+      const image = new Image();
+      image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      let edge = size;
+      if (tile) {
+        const fill = ctx.createLinearGradient(0, 0, size * .35, size);
+        fill.addColorStop(0, top);
+        fill.addColorStop(1, bottom);
+        ctx.fillStyle = fill;
+        ctx.roundRect(0, 0, size, size, tile === 'rounded' ? size * .22 : 0);
+        ctx.fill();
+        edge *= tile === 'rounded' ? .72 : .66;
+      }
+      ctx.drawImage(image, (size - edge) / 2, (size - edge) / 2, edge, edge);
+      return canvas.toDataURL('image/png').split(',')[1];
+    }, { svg: brandMark(color), size, tile, top: THEMES.dark.accentFill, bottom: COLORS.accent });
+    await writeFile(new URL(`../extension/icons/${name}-${size}.png`, import.meta.url), Buffer.from(data, 'base64'));
   }
+  for (const size of [16, 24, 32, 48, 128]) await render('mark', size, COLORS.iconAccent);
+  for (const size of [16, 24, 32, 48]) await render('mark-idle', size, COLORS.iconIdle);
+  // Apple and Android apply their own masks. Keep the whole mark inside
+  // the central safe circle on the full-bleed tiles.
+  for (const size of [192, 512]) await render('app', size, COLORS.onAccent, 'rounded');
+  await render('app-maskable', 512, COLORS.onAccent, 'full');
+  await render('touch', 180, COLORS.onAccent, 'full');
 } finally { await browser.close(); }

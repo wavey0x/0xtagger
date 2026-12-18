@@ -1,5 +1,6 @@
 import { test, expect, request } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { checksumAddress } from '../../extension/checksum.js';
 
 const base = 'http://127.0.0.1:8723/0xtagger';
 const address = '0x' + '12'.repeat(20);
@@ -354,4 +355,89 @@ test('search and manual entry preserve the wallet, chosen chain and existing nam
       expect.objectContaining({ scope: 'eip155:42170', tags: ['Team', 'Team reserve'] }),
     ]);
   } finally { await api.dispose(); }
+});
+
+test('opening on a phone carries only the HTTPS book path, never a key or search', async ({ page, context }) => {
+  const origin = 'https://book.example:8443';
+  const link = origin + '/private/0xtagger/';
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  await page.route(link + '**', async route => {
+    const url = route.request().url().replace(link, base + '/');
+    await route.fulfill({ response: await route.fetch({ url }) });
+  });
+  await page.goto(link + '?q=private-query#key=ignored');
+  await expect(page.getByLabel('Book key')).toHaveValue('');
+  await page.getByLabel('Book key').fill('test-only-reader');
+  await page.getByRole('button', { name: 'Open book' }).click();
+  await page.getByRole('button', { name: 'Open on phone' }).click();
+  await expect(page.getByRole('dialog')).toContainText(link);
+  await page.getByRole('button', { name: 'Copy link' }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(link);
+  await page.unrouteAll({ behavior: 'wait' });
+});
+
+test.describe('phone address book', () => {
+  test.use({ viewport: { width: 375, height: 740 }, hasTouch: true, isMobile: true });
+  test('pasting rejects unrelated clipboard data and saves a new wallet on the chosen network', async ({ page, request }) => {
+    const address = '0x' + '5d'.repeat(20);
+    await page.addInitScript(address => {
+      const values = ['unrelated private text', ' ' + address + '\n'];
+      Object.defineProperty(navigator, 'clipboard', { value: { readText: async () => values.shift() } });
+    }, address);
+    await unlock(page);
+    const paste = page.getByRole('button', { name: 'Paste address' });
+    await paste.tap();
+    await expect(page.getByRole('searchbox')).toHaveValue('');
+    await expect(page.locator('#paste-message')).toContainText('full 0x address');
+    await expect(page.locator('main')).not.toContainText('unrelated private text');
+    await paste.tap();
+    await expect(page.getByRole('searchbox')).toHaveValue(checksumAddress(address));
+    await expect(page.locator('#paste-message')).toBeEmpty();
+    await page.locator('#quick-network select').selectOption('eip155:8453');
+    await page.getByRole('button', { name: 'Add tags', exact: true }).tap();
+    await page.getByRole('textbox', { name: 'Tag 1', exact: true }).fill('On the go');
+    await page.getByRole('button', { name: 'Save', exact: true }).tap();
+    await expect(page.locator('#results tr')).toContainText('On the go');
+    const { records } = await (await request.get(base + '/tags', { headers: key })).json();
+    expect(records.filter(item => item.address === address)).toEqual([
+      expect.objectContaining({ scope: 'eip155:8453', tags: ['On the go'] }),
+    ]);
+  });
+
+  test('a reader can paste, copy and share just the full checksum, without disclosing book metadata', async ({ page, request }) => {
+    const at = '0x' + 'abcdef12'.repeat(5);
+    const display = checksumAddress(at);
+    const response = await request.put(`${base}/tags/eip155:1/${at}`, {
+      headers: key, data: { tags: ['Private name'], description: 'Private notes', version: null },
+    });
+    expect(response.ok()).toBe(true);
+    await page.addInitScript(address => {
+      window.actions = [];
+      Object.defineProperty(navigator, 'clipboard', { value: {
+        readText: async () => { window.actions.push('paste'); return address; },
+        writeText: async text => { window.actions.push({ copy: text }); },
+      } });
+      Object.defineProperty(navigator, 'share', { value: async data => { window.actions.push({ share: data }); } });
+    }, at);
+    await unlock(page, 'test-only-reader');
+    await expect(page.locator('main')).toBeVisible();
+    expect(await page.evaluate(() => window.actions)).toEqual([]);
+    await page.getByRole('button', { name: 'Paste address' }).tap();
+    await expect(page.getByRole('searchbox')).toHaveValue(display);
+    const row = page.locator('#results tr', { hasText: 'Private name' });
+    await row.getByRole('button', { name: 'Copy ' + display }).tap();
+    await row.getByRole('button', { name: /Show QR code/ }).tap();
+    await expect(page.getByRole('dialog')).toContainText(display);
+    await page.getByRole('button', { name: 'Share', exact: true }).tap();
+    expect(await page.evaluate(() => window.actions)).toEqual(['paste', { copy: display }, { share: { text: display } }]);
+    await page.getByRole('dialog').getByRole('button', { name: 'Close' }).tap();
+    await page.getByRole('button', { name: 'More options' }).tap();
+    await expect(page.getByRole('button', { name: 'Import' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Export book' })).toBeVisible();
+    await page.getByRole('dialog').getByRole('button', { name: 'Close' }).tap();
+    await page.getByRole('button', { name: 'Lock address book' }).tap();
+    await expect(page.getByLabel('Book key')).toBeVisible();
+    await expect(page.getByLabel('Book key')).toHaveValue('');
+    await expect(page.locator('main')).toBeHidden();
+  });
 });

@@ -35,7 +35,10 @@ include-package-data = false
 oxtagger_ui = "extension"
 
 [tool.setuptools.package-data]
-oxtagger_ui = ["book.html", "*.js", "*.css", "stores/*.js", "icons/*.svg", "vendor/*.js", "vendor/LICENSE"]
+oxtagger_ui = [
+    "book.html", "book.webmanifest", "*.js", "*.css", "stores/*.js",
+    "icons/*.svg", "icons/app-*.png", "icons/touch-*.png", "vendor/*.js", "vendor/LICENSE*",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

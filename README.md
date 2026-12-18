@@ -10,6 +10,7 @@ Carry your own address labels across Etherscan, Safe, and other enabled sites. N
 
 - **Browser extension and site adapters.** Tag addresses in place. Etherscan and Safe have dedicated adapters; other enabled sites can recognize full addresses. A book stored in the browser works without a server.
 - **Optional self-hosted server.** Keep a separate SQLite book available across devices through an API and a browser address-book view.
+- **[Mobile address book](docs/mobile.md).** Open the same server book from your Home Screen. Find a tag, paste a wallet, or share a checksummed address by QR code.
 - **Optional descriptions.** Keep useful wallet context in the address-book editor, with a 1,024-character limit. Descriptions stay out of website annotations and are preserved when names change.
 - **CLI.** `0xtagger serve` runs the server; `lookup`, `add`, `rename`, and `describe` work with a configured server book through its API, with JSON output for agents and scripts.
 - **Agent skill.** The [0xtagger skill](skills/0xtagger/SKILL.md) guides lookups, additions, and requested name corrections, including network scope and failure handling. For Codex, copy its folder into `~/.codex/skills/` to use it.

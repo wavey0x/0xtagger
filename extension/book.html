@@ -1,18 +1,33 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Address book · 0xtagger</title><link rel="stylesheet" href="colors.css"><link rel="stylesheet" href="ui.css"><link rel="stylesheet" href="book.css"><link rel="stylesheet" href="motion.css"></head>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+  <title>Address book · 0xtagger</title>
+  <link rel="icon" href="icons/mark.svg">
+  <!-- hosted app -->
+  <link rel="stylesheet" href="colors.css">
+  <link rel="stylesheet" href="ui.css">
+  <link rel="stylesheet" href="book.css">
+  <link rel="stylesheet" href="motion.css">
+</head>
 <body>
-  <form id="unlock" class="panel" method="post" hidden>
-    <div class="brand" aria-label="0xtagger"><img class="brand-mark" src="icons/mark.svg" alt="">0xtagger</div>
-    <h1>Open address book</h1>
-    <label for="book-key">Book key</label>
-    <input id="book-key" name="key" type="password" autocomplete="current-password" aria-describedby="unlock-error" required>
-    <button name="open" class="primary" type="submit">Open book</button>
-    <p id="unlock-error" class="message" role="alert"></p>
-  </form>
+  <section id="welcome" hidden class="panel">
+    <div class="brand" aria-label="0xtagger"><span class="brand-mark" aria-hidden="true"></span>0xtagger</div>
+    <h1>Address book</h1>
+    <p id="book-host" class="muted"></p>
+    <form id="unlock" method="post" autocomplete="on">
+      <input type="text" name="username" autocomplete="username" value="0xtagger" hidden>
+      <label for="book-key">Book key</label>
+      <input id="book-key" name="key" type="password" placeholder="Paste or autofill" autocomplete="current-password" enterkeyhint="go" autocapitalize="off" spellcheck="false" aria-describedby="unlock-error" required>
+      <p id="unlock-error" class="message" role="alert"></p>
+      <button name="open" class="primary action" type="submit" disabled>Open book</button>
+    </form>
+    <button id="install-app" type="button" class="quiet action" hidden>Add to Home Screen</button>
+  </section>
   <main class="book" hidden>
     <header class="book-header">
-      <h1 class="brand" aria-label="0xtagger"><img class="brand-mark" src="icons/mark.svg" alt="">0xtagger</h1>
+      <h1 class="brand" aria-label="0xtagger"><span class="brand-mark" aria-hidden="true"></span>0xtagger</h1>
       <div class="connection-line">
         <button id="location" aria-label="Address book" aria-haspopup="menu" aria-expanded="false" popovertarget="location-menu"><i class="kept"></i><span>On this device</span></button>
         <div id="location-menu" popover role="menu" aria-label="Your address books">
@@ -20,6 +35,7 @@
         </div>
       </div>
       <div class="sync-group">
+        <button id="phone" class="quiet action" aria-label="Open on phone" aria-haspopup="dialog" data-tip="Open on phone" hidden><span>Open on phone</span></button>
         <span id="sync" class="muted" role="status"></span>
         <button id="refresh" class="quiet icon" aria-label="Sync address book" data-tip="Sync address book"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 5a5.5 5.5 0 1 0 .3 5M13 2v3H10"/></svg></button>
         <button id="lock" class="quiet icon" aria-label="Lock address book" data-tip="Lock address book" hidden></button>
@@ -28,9 +44,12 @@
     <section class="book-heading">
       <div class="book-title"><h2>Address book</h2><p id="count" class="muted" role="status"></p><span id="read-only" hidden>Read only</span></div>
       <div class="book-actions" role="group" aria-label="Address book actions">
-        <button id="import" class="quiet action" aria-label="Import" data-tip="Import 0xtagger or Safe JSON, or a Safe signer CSV"><span>Import</span></button>
+        <div id="book-options">
+          <button id="import" class="quiet action" aria-label="Import" data-tip="Import 0xtagger or Safe JSON, or a Safe signer CSV">Import</button>
+          <button id="export" class="quiet action" aria-label="Export book" data-tip="Export book as JSON">Export</button>
+        </div>
         <input id="import-file" type="file" accept="application/json,.json,text/csv,.csv" hidden>
-        <button id="export" class="quiet action" aria-label="Export book" data-tip="Export book as JSON"><span>Export</span></button>
+        <button id="options" class="quiet icon" aria-label="More options" aria-haspopup="dialog"></button>
         <button id="add-address" class="primary action" aria-label="+ Add address">Add address</button>
       </div>
     </section>
@@ -40,9 +59,11 @@
         <div class="search-field">
           <input id="search" type="search" aria-label="Search address book" aria-keyshortcuts="/" placeholder="Search tags or paste an address" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="off">
           <button id="reset-query" class="quiet icon" aria-label="Clear search"></button>
+          <button id="paste-address" class="quiet icon" aria-label="Paste address" hidden></button>
           <kbd aria-hidden="true">/</kbd>
         </div>
         <button id="filter" class="action quiet" aria-label="Filter addresses" aria-expanded="false" aria-controls="filters"><span>Filter</span></button>
+        <p id="paste-message" class="message" role="status"></p>
         <div id="filters" hidden>
           <select id="by-network" aria-label="Filter by network"></select>
           <select id="by-source" aria-label="Filter by source"></select>
@@ -61,7 +82,7 @@
           </form>
           <div class="message" role="alert"></div>
         </div>
-        <small id="empty-hint">Paste an address above or drop a JSON or CSV file here.</small>
+        <small id="empty-hint">Paste an address above or import a book.</small>
         <button id="copy-in" type="button" class="quiet accent" hidden></button>
         <button id="clear-search" type="button" class="quiet accent" hidden>Show all addresses</button>
       </div>
@@ -83,6 +104,28 @@
       <footer class="form-actions"><label id="select-all"><input type="checkbox"><span>Select all</span></label><button id="cancel-import" type="button" class="quiet">Cancel</button><button id="confirm-import" type="button" class="primary"></button></footer>
     </section>
   </main>
+  <dialog id="options-dialog" class="panel" aria-labelledby="options-title">
+    <header class="view-heading"><h2 id="options-title" tabindex="-1" autofocus>Book options</h2><button type="button" class="quiet icon" aria-label="Close"></button></header>
+  </dialog>
+  <dialog id="install-dialog" class="panel" aria-labelledby="install-title">
+    <header class="view-heading"><h2 id="install-title" tabindex="-1" autofocus>Add to Home Screen</h2><button type="button" class="quiet icon" aria-label="Close"></button></header>
+    <ol></ol>
+  </dialog>
+  <dialog id="code-dialog" class="panel" aria-labelledby="code-title">
+    <header class="view-heading">
+      <div id="code-mark"></div>
+      <div><h2 id="code-title" dir="auto" tabindex="-1" autofocus></h2><div id="code-network" class="muted"></div></div>
+      <button type="button" class="quiet icon" aria-label="Close"></button>
+    </header>
+    <div id="qr" aria-hidden="true"></div>
+    <div id="code-value" dir="ltr"></div>
+    <p id="phone-hint" class="muted">Scan with your camera, then sign in with your usual web key.</p>
+    <div class="form-actions">
+      <button type="button" id="share-address" class="quiet action" hidden>Share</button>
+      <button type="button" id="copy-value" class="primary action"></button>
+    </div>
+    <p class="message" role="status"></p>
+  </dialog>
   <dialog id="server" class="panel" aria-label="New address book"></dialog>
   <dialog id="remove-dialog" class="panel" aria-labelledby="remove-heading">
     <header class="view-heading"><h2 id="remove-heading">Remove address book</h2><button id="close-remove" type="button" class="quiet icon" aria-label="Close"></button></header>
@@ -94,7 +137,7 @@
   <dialog id="add-dialog" class="panel" aria-labelledby="add-heading">
     <header class="view-heading"><h2 id="add-heading">Add address</h2><button id="close-add" type="button" class="quiet icon" aria-label="Close address entry"></button></header>
     <form id="manual-form" novalidate>
-      <label for="manual-address">Address</label><input id="manual-address" type="text" placeholder="Paste a full 0x address" aria-describedby="address-error" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" data-bwignore="true" required>
+      <label for="manual-address">Address</label><textarea id="manual-address" rows="1" enterkeyhint="go" placeholder="Paste a full 0x address" aria-describedby="address-error" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" data-bwignore="true" required></textarea>
       <span class="label">Network</span><div id="network"></div>
       <p id="address-error" class="message" role="alert"></p>
       <footer class="form-actions"><button id="cancel-add" type="button" class="quiet">Cancel</button><button type="submit" class="primary">Add tags</button></footer>

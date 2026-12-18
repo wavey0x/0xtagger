@@ -99,12 +99,18 @@ export function walletMark(seed) {
     <path stroke="currentColor" stroke-linejoin="round" d="${pixels[1]}"/></svg>`;
 }
 
-const outline = d => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+const outline = (d, weight = 1.45) => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="${weight}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
 export const SEARCH_ICON = outline('M11.8 6.8a5 5 0 1 1-10 0 5 5 0 1 1 10 0ZM10.5 10.5l3.7 3.7');
 export const BOOK_ICON = outline('M5 2h7a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 12 14H5a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 5 2ZM2 5h3M2 8h3M2 11h3M8 5h3');
 export const IMPORT_ICON = outline('M8 10V1.8M4.7 5.2 8 1.8l3.3 3.4M2 10v2.5A1.5 1.5 0 0 0 3.5 14h9a1.5 1.5 0 0 0 1.5-1.5V10');
 export const EXPORT_ICON = outline('M8 1.8V10M4.7 6.7 8 10l3.3-3.3M2 10v2.5A1.5 1.5 0 0 0 3.5 14h9a1.5 1.5 0 0 0 1.5-1.5V10');
 export const BACK_ICON = outline('m7.5 3-5 5 5 5M3 8h10.5');
+export const PHONE_ICON = outline('M5 1.5h6a1.5 1.5 0 0 1 1.5 1.5v10a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 13V3A1.5 1.5 0 0 1 5 1.5ZM7 12h2');
+export const QR_ICON = outline('M2 2h4v4H2zM10 2h4v4h-4zM2 10h4v4H2zM10 10h1v1h-1zM14 10v2M10 14h2M14 14h.1');
+export const SHARE_ICON = outline('M8 10V1.5M5 4.5l3-3 3 3M5 7H3.5a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1H11');
+export const INSTALL_ICON = outline('M3.5 1.8h9a1.7 1.7 0 0 1 1.7 1.7v9a1.7 1.7 0 0 1-1.7 1.7h-9a1.7 1.7 0 0 1-1.7-1.7v-9a1.7 1.7 0 0 1 1.7-1.7ZM5 8h6M8 5v6');
+export const MORE_ICON = outline('M3 8h.05M8 8h.05M13 8h.05', 2.6);
+export const PASTE_ICON = outline('M5.5 3H4a1.5 1.5 0 0 0-1.5 1.5v8A1.5 1.5 0 0 0 4 14h8a1.5 1.5 0 0 0 1.5-1.5v-8A1.5 1.5 0 0 0 12 3h-1.5M6 1.5h4a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-.5.5H6a.5.5 0 0 1-.5-.5V2a.5.5 0 0 1 .5-.5ZM5.5 8h5M5.5 11h3');
 export const LOCK_ICON = outline('M5 7V5a3 3 0 0 1 6 0v2M4 7h8a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1ZM8 10v1');
 export const FILTER_ICON = outline('M1.5 4h13M4 8h8M6.5 12h3');
 export const NOTE_ICON = outline('M3 3a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v6l-5 5H4a1 1 0 0 1-1-1ZM8 14v-4a1 1 0 0 1 1-1h4M6 5.5h4');

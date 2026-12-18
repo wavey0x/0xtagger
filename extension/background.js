@@ -226,6 +226,7 @@ async function handle(message, sender) {
     return {};
   }
   if (!view) throw new Error('Open 0xtagger to change settings.');
+  if (message.type === 'BookURL') return { url: store.bookURL(message.book) };
   if (message.type === 'Sync') return store.sync();
   if (message.type === 'Use') {
     await store.use(message.book);

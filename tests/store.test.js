@@ -181,6 +181,21 @@ test('a connect link carries the key in the fragment, which is never sent to the
   assert.throws(() => parseConnectLink('nonsense'), /link/);
 });
 
+test('a phone handoff is bound to the current server, outside the shared snapshot', async () => {
+  const { store } = harness();
+  await store.init();
+  const local = store.state().activeBook;
+  assert.throws(() => store.bookURL(local));
+  const url = 'https://book.example:8443/private/book';
+  await store.add({ storage: { kind: 'server', ...parseConnectLink(`${url}/#key=${token}`) } });
+  const { activeBook } = store.state();
+  assert.equal(store.bookURL(activeBook), url);
+  assert.ok(!JSON.stringify(store.state()).includes('/private/book'));
+  assert.ok(!JSON.stringify(store.state()).includes(token));
+  await store.use(local);
+  assert.throws(() => store.bookURL(activeBook));
+});
+
 test('books are separate, and switching between them changes neither', async () => {
   const { store, remote } = harness({ remote: [] });
   await store.init();

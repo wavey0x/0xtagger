@@ -27,6 +27,8 @@ MAX_DESCRIPTION_LENGTH = 1024
 # must not need this server redeployed before its names can be saved.
 Source = Annotated[str, Field(max_length=40, pattern=r"^[a-z0-9]+(?:[:-][a-z0-9]+)*$")]
 WEB_ASSETS = {
+    'book.webmanifest', 'icons/app-192.png', 'icons/app-512.png', 'icons/app-maskable-512.png', 'icons/touch-180.png',
+    'book-share.js', 'vendor/qr.js',
     'book-web.js', 'book.js', 'book.css', 'ui.js', 'ui.css', 'motion.css', 'colors.js', 'colors.css',
     'store.js', 'records.js', 'stores/server.js', 'shared.js', 'networks.js',
     'editor.js', 'reorder.js', 'editor.css', 'icons.js', 'icons/mark.svg', 'checksum.js', 'vendor/keccak.js', 'vendor/chain-logos.js',
@@ -397,14 +399,27 @@ def create_app(database: str | Path) -> FastAPI:
     @app.get('/')
     def read_ui():
         html = assets.joinpath('book.html').read_text().replace('book-extension.js', 'book-web.js')
-        return HTMLResponse(html)
+        # Paint the locked shell before the modules arrive. Only the hosted
+        # entry point can enable the form, after checking the secure context.
+        html = html.replace('id="welcome" hidden', 'id="welcome"')
+        # The server can be mounted below a private proxy prefix. Relative
+        # links and the manifest's start_url keep that prefix on installation.
+        return HTMLResponse(html.replace('<!-- hosted app -->', '''
+  <link rel="manifest" href="book.webmanifest">
+  <link rel="modulepreload" href="book.js">
+  <link rel="modulepreload" href="store.js">
+  <link rel="apple-touch-icon" href="icons/touch-180.png">
+  <meta name="apple-mobile-web-app-title" content="0xtagger">
+  <meta name="theme-color" content="#f6f6f9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111115" media="(prefers-color-scheme: dark)">'''))
 
     # Only the sign-in shell and its explicit static dependencies are public.
     @app.get('/{asset:path}')
     def read_asset(asset: str):
         if asset not in WEB_ASSETS:
             raise HTTPException(404)
-        return FileResponse(str(assets.joinpath(asset)))
+        media = 'application/manifest+json' if asset == 'book.webmanifest' else None
+        return FileResponse(str(assets.joinpath(asset)), media_type=media)
 
     return app
 

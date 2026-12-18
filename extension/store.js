@@ -492,5 +492,12 @@ export function createStore({ storage, hostedBook, fetch: fetcher, notify = () =
     return merge(held, into);
   }
 
-  return { init, state, use, add, rename, remove, refresh, sync, heartbeat, merge, copyBook, save };
+  // Return the server path only on request from a trusted view. Never add
+  // the connection link, key or proxy path to the state sent to websites.
+  function bookURL(id) {
+    if (id !== active || !remote) throw new Error('Open the server book again.');
+    return entry(id).storage.url;
+  }
+
+  return { init, state, bookURL, use, add, rename, remove, refresh, sync, heartbeat, merge, copyBook, save };
 }

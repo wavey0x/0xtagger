@@ -18,7 +18,11 @@ button:focus-visible,summary:focus-visible { outline: 2px solid var(--0xtagger-a
 }
 :host([data-dark]) .editor { color-scheme: dark; }
 section.editor, dialog.editor[open] { display: flex; }
-dialog.editor { width: 456px; max-width: calc(100% - 24px); padding: 18px; }
+dialog.editor {
+  width: 456px; max-width: calc(100% - 24px); padding: 18px;
+  inset-block: var(--book-top, 0px) var(--book-bottom, 0px);
+  max-height: calc(100dvh - var(--book-top, 0px) - var(--book-bottom, 0px) - 24px);
+}
 dialog.editor::backdrop { background: var(--0xtagger-backdrop); backdrop-filter: blur(3px); }
 header { display: flex; align-items: center; gap: 4px; min-height: 27px; margin: 0 -2px 8px 2px; }
 .brand { display: flex; flex: none; margin-right: 3px; }
@@ -152,8 +156,18 @@ section.editor:not(.popup) .network.everywhere .symbol { display: none; }
 :is(.popup,dialog).editor .save { min-width: 76px; }
 .editor:not(.removing) .save:enabled:hover { background: color-mix(in srgb, var(--0xtagger-accent-fill), white 9%); }
 @media (pointer: coarse) {
+  dialog.editor { padding: 12px 16px 16px; border-radius: 20px; }
+  :host dialog.editor header { grid-template-columns: 32px minmax(0,1fr) 40px; gap: 5px 10px; margin-bottom: 10px; }
+  dialog.editor code.whole { font-size: 14px; max-width: 21.25ch; }
+  :host dialog.editor :is(.copy,.close) { width: 40px; height: 40px; }
+  :host dialog.editor .foot { margin-top: 10px; }
+  :host dialog.editor .foot button { min-height: 44px; font-size: 14px; }
+  dialog.editor .foot .add { padding-inline: 3px; }
+  dialog.editor .foot .save { min-width: 70px; }
   dialog.editor textarea { font-size: 16px; line-height: 22px; }
   dialog.editor .network,dialog.editor .remove { height: 32px; }
+  dialog.editor .clear { height: 40px; }
+  dialog.editor .description summary { padding-block: 11px; }
   dialog.editor .networks [role=option] { min-height: 38px; }
   dialog.editor .row { grid-template-columns: 0 minmax(0, 1fr) auto 32px; }
   dialog.editor .ranked .row { grid-template-columns: 22px minmax(0, 1fr) auto 32px; }

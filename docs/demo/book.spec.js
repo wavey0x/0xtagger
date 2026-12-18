@@ -29,25 +29,35 @@ const wallets = [
 }));
 
 // Review images stay separate from the behavioral suite.
-test('capture the address book on light, dark and narrow surfaces', async ({ page }) => {
+async function captureBook(page, mobile) {
   await mkdir('docs/images', { recursive: true });
   await page.route('**/extension/book-extension.js', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
-  for (const [theme, width] of [['dark', 1200], ['light', 1200], ['dark', 390]]) {
-    await page.setViewportSize({ width, height: 740 });
+  await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1200, height: 740 });
+  for (const theme of ['dark', 'light']) {
     await page.emulateMedia({ colorScheme: theme });
     await page.goto('/extension/book.html');
-    await page.evaluate(async records => {
+    await page.evaluate(async ({ records, mobile }) => {
       const { startBook } = await import('/extension/book.js');
       const state = { activeBook: 'demo', bookName: 'Personal', bookKind: 'server', stateRevision: 1,
         books: [{ id: 'demo', name: 'Personal', kind: 'server', where: 'book.example' }],
         syncedAt: '2026-10-27T16:00:00Z', records,
       };
-      await startBook({ rpc: async message => message.type === 'State' ? { state } : {}, watchBook: () => {}, manageBooks: true });
+      await startBook({ rpc: async message => message.type === 'State' ? { state } : {}, watchBook: () => {}, manageBooks: !mobile });
+      if (mobile) document.querySelector('#lock').hidden = false;
       document.querySelector('#search').blur();
       await document.fonts.ready;
-    }, wallets);
-    await page.screenshot({ path: `docs/images/address-book-${width < 600 ? 'mobile' : theme}.png`, fullPage: true, animations: 'disabled' });
+    }, { records: wallets, mobile });
+    if (mobile && theme === 'light') await page.getByRole('button', { name: /Show QR code for Core Contributors/ }).click();
+    const name = mobile ? (theme === 'dark' ? 'mobile' : 'qr') : theme;
+    await page.screenshot({ path: `docs/images/address-book-${name}.png`, fullPage: !mobile, animations: 'disabled' });
   }
+}
+
+test('capture the address book on desktop', async ({ page }) => captureBook(page, false));
+
+test.describe('hosted book', () => {
+  test.use({ isMobile: true, hasTouch: true });
+  test('capture the address book on a phone', async ({ page }) => captureBook(page, true));
 });
 
 test('capture lookup, editing and appearance in a disposable extension profile', async () => {
