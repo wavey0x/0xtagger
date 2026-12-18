@@ -2,7 +2,7 @@
 <p align="center"><strong>Your tags belong to you.</strong><br>A private, agent-friendly address book for Ethereum addresses, kept in your browser or on a server you control.</p>
 <p align="center"><a href="#get-started">Get started</a> · <a href="INSTALL.md">Setup guide</a> · <a href="LICENSE">MIT</a></p>
 
-![Adding address tags on Etherscan, revealing the original addresses, and choosing a preferred tag](docs/images/demo.gif)
+![On Etherscan, saving “Swap bot” once labels the same address in three outgoing transfers and one incoming transfer.](docs/images/demo.gif)
 
 Carry your own address labels across Etherscan, Safe, and other enabled sites. No 0xtagger account or analytics.
 
