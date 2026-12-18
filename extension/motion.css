@@ -55,6 +55,11 @@ button.confirmed:disabled { opacity: 1; }
   }
   #home.returning { --0xtagger-direction: -6px; }
 
+  @keyframes tagger-settle { from { translate: 0 var(--0xtagger-travel); } to { translate: 0 0; } }
+  .lines.sorting .row:not(.dragging) { transition: translate var(--0xtagger-move); }
+  .row.settling { animation: tagger-settle var(--0xtagger-move); }
+  .row.arriving { --0xtagger-from: -3px; animation: tagger-enter var(--0xtagger-move); }
+
   /* The edit glyph is the one playful detail on a site. It answers the
      person who opened it. A batch of newly detected wallets stays still. */
   @media (hover: hover) {

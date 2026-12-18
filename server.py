@@ -29,7 +29,7 @@ Source = Annotated[str, Field(max_length=40, pattern=r"^[a-z0-9]+(?:[:-][a-z0-9]
 WEB_ASSETS = {
     'book-web.js', 'book.js', 'book.css', 'ui.js', 'ui.css', 'motion.css', 'colors.js', 'colors.css',
     'store.js', 'records.js', 'stores/server.js', 'shared.js', 'networks.js',
-    'editor.js', 'editor.css', 'icons.js', 'icons/mark.svg', 'checksum.js', 'vendor/keccak.js', 'vendor/chain-logos.js',
+    'editor.js', 'reorder.js', 'editor.css', 'icons.js', 'icons/mark.svg', 'checksum.js', 'vendor/keccak.js', 'vendor/chain-logos.js',
 }
 
 

@@ -11,10 +11,12 @@ button:focus-visible,summary:focus-visible { outline: 2px solid var(--0xtagger-a
 .quiet:enabled:hover { background: var(--0xtagger-soft); color: var(--0xtagger-ink); }
 .editor {
   color: var(--0xtagger-ink); background: var(--0xtagger-panel);
+  font: 14px/1.45 system-ui, sans-serif; direction: ltr; color-scheme: light;
   width: 326px; max-width: calc(100vw - 20px); max-height: calc(100dvh - 20px);
   flex-direction: column; padding: 9px 10px; overflow: auto; overscroll-behavior: contain;
   border: 1px solid var(--0xtagger-line); border-radius: 14px; box-shadow: var(--0xtagger-shadow);
 }
+:host([data-dark]) .editor { color-scheme: dark; }
 section.editor, dialog.editor[open] { display: flex; }
 dialog.editor { width: 424px; padding: 14px; }
 dialog.editor::backdrop { background: var(--0xtagger-backdrop); }
@@ -53,7 +55,7 @@ code.whole .fold + span::before { content: none; }
 .row.dirty, .description textarea.dirty { background: var(--0xtagger-accent-soft); border-color: color-mix(in srgb, var(--0xtagger-accent) 30%, transparent); }
 .row:has(textarea:focus), .description textarea:focus { border: 1px solid color-mix(in srgb, var(--0xtagger-accent) 62%, transparent); }
 .row .from { grid-area: 2 / 2 / 3 / -1; margin: -4px 0 2px; font-size: 11.5px; font-weight: 500; color: var(--0xtagger-muted); }
-.grip { grid-area: 1 / 1; align-self: stretch; display: grid; place-items: center; color: var(--0xtagger-muted); opacity: .65; cursor: grab; touch-action: none; user-select: none; }
+.grip { grid-area: 1 / 1; align-self: stretch; margin: -3px -4px; display: grid; place-items: center; color: var(--0xtagger-muted); opacity: .65; cursor: grab; touch-action: none; user-select: none; }
 .grip svg { width: 9px; height: 14px; pointer-events: none; }
 .grip:hover { opacity: 1; }
 .row.dragging { z-index: 2; cursor: grabbing; border-color: var(--0xtagger-accent); background: var(--0xtagger-panel); box-shadow: var(--0xtagger-shadow); }

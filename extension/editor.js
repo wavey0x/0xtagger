@@ -1,4 +1,5 @@
 import { findRecord, MAX_DESCRIPTION_LENGTH, MAX_TAG_LENGTH, matchesDraft, normalizeDescription, normalizeTags, sameTags, sourceName, usableName } from './shared.js';
+import { reorderTags } from './reorder.js';
 import { checksumAddress } from './checksum.js';
 import { chainLogos } from './vendor/chain-logos.js';
 import { quickNetworks, scopeName, scopeSymbol } from './networks.js';
@@ -189,6 +190,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
       clearTimeout(confirmation);
       panel.ownerDocument.removeEventListener('pointerdown', outside, true);
       frame.removeEventListener('blur', blurred);
+      cancelDrag();
       wraps.disconnect();
       closeMenu();
       if (modal) panel.close();
@@ -412,16 +414,21 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     const label = phase === 'saving' ? 'Saving…' : phase === 'saved' ? 'Saved' : 'Save';
     if (submit.textContent !== label) submit.textContent = label;
   }
-  // A new order for the lines. Tags whose order changed within their network
-  // are waiting to be saved, since that order is what a page reads.
-  function reorder(order, focusAt) {
-    for (const scope of new Set(lines.map(item => item.saved?.scope).filter(Boolean))) {
-      const before = lines.filter(item => item.saved?.scope === scope);
-      order.filter(item => item.saved?.scope === scope).forEach((item, at) => { if (before[at] !== item) item.moved = true; });
+  const cancelDrag = reorderTags(get('.lines'), (from, to) => {
+    const [moved] = lines.splice(from, 1);
+    lines.splice(to, 0, moved);
+    // Only order within a network is stored. Moving a line back to its
+    // original place cancels the change, including the pending write.
+    const ranks = new Map();
+    for (const item of lines) {
+      if (!item.saved) continue;
+      const { scope, tag } = item.saved;
+      const index = ranks.get(scope) || 0;
+      item.moved = tag !== known(scope).tags[index];
+      ranks.set(scope, index + 1);
     }
-    lines = order;
-    renderLines(focusAt);
-  }
+    renderLines(to);
+  });
   // "+" opens the new line; pressed again with a tag in it, that tag becomes a
   // line of its own and a new blank opens under it.
   get('.discard').onclick = () => finish();
@@ -430,8 +437,10 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     if (all().includes(fresh) && fresh.tag.trim()) { lines.push(fresh); fresh = blank(); }
     adding = true;
     renderLines(lines.length);
+    rowOf(fresh)?.classList.add('arriving');
   };
   function renderLines(focusAt = 0) {
+    cancelDrag();
     closeMenu();
     const items = all();
     get('.lines').classList.toggle('ranked', lines.length > 1);
@@ -455,41 +464,12 @@ export function createEditor(container, { address, scope: opened = 'global', sta
       // Order is priority: within one network, the first is the one a page
       // shows. A row is dragged by its handle, or moved with Alt and an arrow.
       input.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
-      input.addEventListener('keydown', event => {
-        const step = event.altKey && { ArrowUp: -1, ArrowDown: 1 }[event.key];
-        const to = index + step;
-        if (!step || phase !== 'idle' || item === fresh || to < 0 || to >= lines.length) return;
-        event.preventDefault();
-        const order = [...lines];
-        [order[index], order[to]] = [order[to], item];
-        reorder(order, to);
-      });
       if (item !== fresh && lines.length > 1) {
-        const grip = element('span', undefined, { class: 'grip', title: 'Drag to reorder', 'aria-hidden': 'true' });
+        const grip = element('span', undefined, { class: 'grip', title: 'Drag to reorder or press Alt + ↑ / ↓ in the field', 'aria-hidden': 'true' });
         grip.innerHTML = GRIP_ICON;
-        // Only the handle starts a drag, so selecting text in the field still works.
-        grip.onpointerdown = () => { if (phase === 'idle') row.draggable = true; };
-        grip.onpointerup = () => { row.draggable = false; };
-        // A drag moves the rows themselves; the order is read back from them
-        // once it is let go, so nothing is held against a row that has moved.
-        row.addEventListener('dragstart', event => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', ''); row.classList.add('dragging'); });
-        row.addEventListener('dragend', () => {
-          row.draggable = false;
-          const order = [...get('.lines').children].map(child => items[child.dataset.index]).filter(other => other !== fresh);
-          reorder(order, order.indexOf(item));
-        });
         row.prepend(grip);
       }
       row.dataset.index = index;
-      // The new line stays last; a row dragged over it stops just above it.
-      row.addEventListener('dragover', event => {
-        const held = get('.lines .dragging');
-        if (!held) return;
-        event.preventDefault();
-        if (held === row) return;
-        const after = item !== fresh && [...row.parentNode.children].indexOf(held) < [...row.parentNode.children].indexOf(row);
-        row.parentNode.insertBefore(held, after ? row.nextSibling : row);
-      });
       const network = element('button', undefined, { type: 'button', class: 'network', 'aria-haspopup': 'listbox', 'aria-expanded': 'false' });
       network.innerHTML = `<span class="network-mark"></span><span class="symbol" aria-hidden="true"></span><span class="save-scope"></span>${CHEVRON_ICON}`;
       network.onkeydown = event => {
@@ -616,6 +596,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
         renderLines(next ? lines.length : null);
         guard();
         if (next) {
+          rowOf(fresh)?.classList.add('arriving');
           const added = rowOf(lines.at(-1));
           confirmRow(added);
           confirmation = setTimeout(() => clearConfirmation(added), ACKNOWLEDGE_MS);

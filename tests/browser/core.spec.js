@@ -122,6 +122,36 @@ test('dragging a tag by its handle reorders its network, waiting for Save', asyn
   expect(await page.evaluate(() => window.saves)).toEqual([expect.objectContaining({ scope: 'global', tags: ['Operations', 'Treasury'], version: 'one' })]);
 });
 
+test('returning to the saved tag order leaves no draft to write', async ({ page }) => {
+  await start(page);
+  await edit(page).click();
+  const dialog = page.getByRole('dialog');
+  await input(page).press('Alt+ArrowDown');
+  await expect(input(page)).toHaveValue('Operations');
+  await page.keyboard.press('Alt+ArrowUp');
+  await expect(input(page)).toHaveValue('Treasury');
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  await input(page).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(() => window.saves)).toEqual([]);
+});
+
+test('Escape during a drag cancels only the reorder and preserves typing', async ({ page }) => {
+  await start(page);
+  await edit(page).click();
+  await input(page).fill('Edited first');
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('.grip').first().hover();
+  await page.mouse.down();
+  await dialog.locator('.grip').last().hover();
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await expect(input(page)).toHaveValue('Edited first');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(() => window.saves.at(-1).tags)).toEqual(['Edited first', 'Operations']);
+});
+
 test('after "+", Enter saves the new tag and opens the next blank; Enter on that blank closes', async ({ page }) => {
   await start(page);
   await edit(page).click();
