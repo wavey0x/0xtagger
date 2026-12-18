@@ -383,6 +383,43 @@ test.describe('Generic address text', () => {
     }
   });
 
+  test('editing a wallet in a grid leaves native navigation, copy and selection intact', async ({ page }) => {
+    await start(page, { site: 'https://plain.example', html: `<main style="display:grid;grid-template-columns:1fr auto">
+      <a id="at" style="max-width:16ch;overflow:hidden" href="#account">${address}</a>
+      <button id="copy" onclick="window.copied=document.querySelector('#at').textContent">Copy</button>
+      <script>document.querySelector('a').onclick=e=>{e.preventDefault();window.opened=true}</script></main>` });
+    await page.getByRole('button', { name: 'Edit wallet tags', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: 'Tag 1' })).toHaveValue('Treasury');
+    expect(await page.evaluate(() => window.opened)).toBeUndefined();
+    await page.keyboard.press('Escape');
+    await page.locator('#at').click();
+    await page.locator('#copy').click();
+    expect(await page.evaluate(() => [window.opened, window.copied])).toEqual([true, address]);
+    expect(await page.locator('#at').evaluate(link => {
+      getSelection().selectAllChildren(link);
+      return getSelection().toString();
+    })).toBe(address);
+    await page.evaluate(() => window.controller.stop());
+    await expect(page.locator('#at')).toHaveAttribute('href', '#account');
+    await expect(page.locator('#at')).toHaveText(address);
+    await expect(page.locator('main button')).toHaveCount(1);
+  });
+
+  test('a cloned row never carries a stale name and a rerendered edit control still works', async ({ page }) => {
+    await start(page, { site: 'https://plain.example', html: `<main><p><span>${address}</span></p></main>` });
+    const wallet = page.locator('main p').first();
+    await expect(wallet.locator('[data-0xtagger-tag]')).toHaveCount(1);
+    await wallet.evaluate(row => {
+      const copy = row.cloneNode(true);
+      copy.firstChild.textContent = 'Pending';
+      row.after(copy);
+      row.querySelector('[data-0xtagger-edit]').remove();
+    });
+    await expect(page.locator('main p').last().locator('[data-0xtagger-tag], [aria-description], [data-0xtagger-ui]')).toHaveCount(0);
+    await wallet.getByRole('button', { name: 'Edit wallet tags' }).click();
+    await expect(page.getByRole('textbox', { name: 'Tag 1' })).toHaveValue('Treasury');
+  });
+
   test('recognizes whole addresses regardless of casing or adjacent text boundaries', async ({ page }) => {
     await start(page, { site: 'https://plain.example/wallets', html: `<main>
       <span id="uppercase">${address.toUpperCase()}</span><span id="prefix"></span><span id="split"></span>

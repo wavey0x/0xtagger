@@ -688,6 +688,7 @@ const genericAdapter = site({
   id: 'This site',
   matches: () => true,
   probe: () => ({ status: 'ready' }),
+  textOnly: true,
   scanRoot: addressGroup,
   watch: ['aria-hidden', 'tabindex'],
   rules: {

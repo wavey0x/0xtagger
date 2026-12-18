@@ -1,12 +1,59 @@
 /* Keep native-page annotations quiet; the extension UI carries the heavier style. */
-[data-0xtagger-tag],
-[data-0xtagger-tag] :not([data-0xtagger-ui]) {
+[data-0xtagger-tag]:not([data-0xtagger-text]),
+[data-0xtagger-tag] :not([data-0xtagger-ui], img, svg, svg *) {
   font-size: 0 !important;
+  letter-spacing: normal !important;
+}
+/* Ordinary sites show only hex digits and punctuation. Collapse each original
+   character by its advance, keeping the font size that em/ch widths, padding
+   and row heights depend on. Native text, selection and copy stay intact. */
+a[data-0xtagger-anchor] {
+  anchor-name: var(--0xtagger-anchor);
+  margin-inline-end: 23px;
+  justify-self: start;
+  max-inline-size: calc(100% - 23px);
+}
+[data-0xtagger-edit][data-0xtagger-anchor] {
+  position: absolute !important;
+  left: anchor(right) !important;
+  top: anchor(center) !important;
+  transform: translateY(-50%) !important;
+}
+[data-0xtagger-text] {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+[data-0xtagger-text][data-0xtagger-tag] {
+  font-family: ui-monospace, monospace !important;
+  letter-spacing: -1ch !important;
+  -webkit-text-fill-color: transparent !important;
+  text-shadow: none !important;
+}
+[data-0xtagger-text][data-0xtagger-tag]::before {
+  font-size: clamp(12px, 1em, 20px);
+  line-height: 1.35;
+  -webkit-text-fill-color: currentColor;
+  vertical-align: baseline;
+}
+[data-0xtagger-text][data-0xtagger-tag]:not([data-0xtagger-clip])::before {
+  display: inline-block;
+  vertical-align: middle;
+  max-inline-size: min(36ch, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+[data-0xtagger-text][data-0xtagger-tag]:not([data-0xtagger-clip]):has(> [data-0xtagger-edit])::before {
+  max-inline-size: min(36ch, 100% - 24px);
+}
+[data-0xtagger-text][data-0xtagger-tag] > :is(img,svg) {
+  order: -1;
+  margin-inline-end: 4px;
+  flex: none;
 }
 /* A link or a code span gets a box, which keeps the glyph beside it on its row.
    A plain span keeps the display it was found with: that is the shape explorers
    nest inside a cell which trims its own overflow. */
-a[data-0xtagger-tag], code[data-0xtagger-tag] {
+a[data-0xtagger-tag]:not([data-0xtagger-text]), code[data-0xtagger-tag]:not([data-0xtagger-text]) {
   display: inline-block;
 }
 /* Leave names inline when a native ancestor owns truncation. An atomic box

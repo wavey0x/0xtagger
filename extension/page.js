@@ -10,6 +10,8 @@ import { checksumAddress } from './checksum.js';
 const ADDRESS = 'data-0xtagger-address';
 const TAG = 'data-0xtagger-tag';
 const CLIP = 'data-0xtagger-clip';
+const TEXT = 'data-0xtagger-text';
+const ANCHOR = 'data-0xtagger-anchor';
 // The address kept beside a name on the one display a page is about.
 const SHORT = 'data-0xtagger-short';
 // How tags look: set on the page root for the names, and on each glyph's own
@@ -49,6 +51,8 @@ export async function createPageController({
   let editorTarget;
   let contextTarget;
   const targets = new Map();
+  const buttonOwners = new WeakMap();
+  let nextAnchor = 0;
   const dirty = new Set();
   // Temporary comparisons belong to this page and chain, never the saved book.
   const hiddenTags = new Set();
@@ -143,6 +147,13 @@ export async function createPageController({
     // leaves it.
     const vouched = adapter.allowed ? anchor.closest(adapter.allowed) : null;
     if (vouched) return { after: vouched };
+    // A new grid item displaces the site's next control. Stay in the
+    // cell for text; beside a link, anchor a sibling outside the grid flow
+    // so a press on either control still belongs to that control alone.
+    if (adapter.textOnly && anchor.parentElement && win.getComputedStyle(anchor.parentElement).display.includes('grid')) {
+      return anchor.matches('a[href]') ? { beside: anchor } : { inside: anchor };
+    }
+    if (adapter.textOnly && anchor.matches('td,th,li')) return { inside: anchor };
     // A box that clips what overflows it — a truncating cell — would swallow the
     // glyph, so there it goes beside the box rather than inside it.
     const carries = box => {
@@ -155,14 +166,15 @@ export async function createPageController({
     // glyph on a line of its own is the worse of the two, so it stays put.
     const link = anchor.closest('a[href]');
     if (link && link !== anchor && carries(link)) return { after: link };
-    return carries(anchor) ? { after: anchor } : { inside: anchor };
+    if (carries(anchor)) return { after: anchor };
+    return adapter.textOnly && link ? { beside: link } : { inside: anchor };
   }
-  function addEditButton(target, position) {
+  function addEditButton(target) {
     const slot = doc.createElement('span');
     slot.setAttribute(UI_ATTRIBUTE, '');
     slot.setAttribute('data-0xtagger-edit', '');
     markSurface(slot);
-    slot.style.cssText = 'display:inline-flex;vertical-align:middle;flex-shrink:0;width:20px;height:20px;margin-inline-start:3px;font-size:14px;';
+    slot.style.cssText = 'all:initial;display:inline-flex;vertical-align:middle;flex-shrink:0;width:20px;height:20px;margin-inline-start:3px;font-size:14px;';
     const root = slot.attachShadow({ mode: 'open' });
     root.adoptedStyleSheets = overlay.shadow.adoptedStyleSheets;
     const button = doc.createElement('button');
@@ -187,21 +199,59 @@ export async function createPageController({
       open(targets.get(target.element), { toggle: true, trusted: event.isTrusted });
     };
     root.append(button);
-    if (target.nameLine) target.nameLine.append(slot);
-    else if (position.after) position.after.after(slot);
-    else position.inside.append(slot);
     target.editButton = slot;
+    buttonOwners.set(slot, target.element);
+  }
+  function placeButton(target, position) {
+    if (!target.editButton) addEditButton(target);
+    const slot = target.editButton;
+    if (target.nameLine) {
+      if (slot.parentNode !== target.nameLine) target.nameLine.append(slot);
+      return;
+    }
+    if (!position) return;
+    if (target.anchor && target.anchor !== position.beside) {
+      releaseAnchor(target.anchor);
+      target.anchor = null;
+      slot.style.removeProperty('position-anchor');
+      slot.removeAttribute(ANCHOR);
+    }
+    if (position.beside) {
+      const link = position.beside;
+      const name = target.anchor ? slot.style.getPropertyValue('position-anchor') : `--0xtagger-wallet-${++nextAnchor}`;
+      link.toggleAttribute(ANCHOR, true);
+      if (link.style.getPropertyValue('--0xtagger-anchor') !== name) link.style.setProperty('--0xtagger-anchor', name);
+      slot.toggleAttribute(ANCHOR, true);
+      slot.style.setProperty('position-anchor', name);
+      target.anchor = link;
+    }
+    const after = position.after || position.beside;
+    if (after) {
+      if (after.nextSibling !== slot) after.after(slot);
+    } else if (slot.parentNode !== position.inside) position.inside.append(slot);
+  }
+  function releaseAnchor(link) {
+    if (!link) return;
+    link.removeAttribute(ANCHOR);
+    link.style.removeProperty('--0xtagger-anchor');
+    if (!link.style.length) link.removeAttribute('style');
+  }
+  function restore(box) {
+    if (!box) return;
+    for (const name of [TAG, SHORT, CLIP, TEXT]) box.removeAttribute(name);
+    if (box.style.getPropertyValue('--0xtagger-size')) {
+      box.style.removeProperty('--0xtagger-size');
+      if (!box.style.length) box.removeAttribute('style');
+    }
   }
   function remove(element) {
     const target = targets.get(element);
     if (!target) return;
     // The name may have been painted on a box further in, and a rescan may have
     // moved it since, so clear both candidates rather than guessing.
-    for (const box of new Set([element, target.display])) {
-      box?.removeAttribute(TAG);
-      box?.removeAttribute(SHORT);
-      box?.removeAttribute(CLIP);
-    }
+    restore(element);
+    if (target.display !== element) restore(target.display);
+    releaseAnchor(target.anchor);
     target.nameLine?.remove();
     element.removeAttribute(ADDRESS);
     if (target.description && element.getAttribute('aria-description') === target.description) element.removeAttribute('aria-description');
@@ -224,7 +274,7 @@ export async function createPageController({
       recordFor(target)?.tags[0];
     const separate = tag && target.nameBefore?.isConnected;
     if (!separate && target.nameLine) target.display = displayBox(target.element, target.address);
-    const place = !state.readOnly && !separate && (!target.editButton?.isConnected || target.nameLine)
+    const place = !state.readOnly && !separate && (adapter.textOnly || !target.editButton?.isConnected || target.nameLine)
       ? buttonPosition(target) : null;
     const trailer = tag && adapter.subject && target.element.matches(adapter.subject)
       ? abbreviate(checksumAddress(target.address)) : null;
@@ -241,7 +291,10 @@ export async function createPageController({
       if (!tag || trailer) return null;
       const shown = shownOn(target);
       const style = win.getComputedStyle(shown);
-      if (!['hidden', 'clip'].includes(style.overflowX)) return null;
+      if (style.display.startsWith('table-') || style.display === 'list-item') return null;
+      const constrained = adapter.textOnly && shown.parentElement &&
+        /flex|grid/.test(win.getComputedStyle(shown.parentElement).display);
+      if (!constrained && !['hidden', 'clip'].includes(style.overflowX)) return null;
       return shown.getAttribute(CLIP) || (style.display.startsWith('inline') ? 'inline' : 'block');
     });
     batch.forEach(({ target }, index) => {
@@ -265,21 +318,19 @@ export async function createPageController({
         target.nameLine = line;
       }
       target.display = target.nameLine;
-      if (target.editButton?.isConnected && target.editButton.parentElement !== target.nameLine) {
-        target.nameLine.append(target.editButton);
-      }
     } else if (target.nameLine) {
       target.nameLine.remove();
       target.nameLine = null;
     }
     if (state.readOnly) {
+      releaseAnchor(target.anchor);
+      target.anchor = null;
       target.editButton?.remove();
       target.editButton = null;
-    } else if (!target.editButton?.isConnected) addEditButton(target, place);
+    } else placeButton(target, place);
     const shown = shownOn(target);
-    if (shown !== target.element) {
-      target.element.removeAttribute(TAG); target.element.removeAttribute(SHORT); target.element.removeAttribute(CLIP);
-    }
+    if (shown !== target.element) restore(target.element);
+    shown.toggleAttribute(TEXT, Boolean(adapter.textOnly && (tag || target.editButton)));
     const button = target.editButton?.shadowRoot.querySelector('button');
     if (button) {
       button.title = tag ? `${tag}\nEdit tags` : 'Edit tags';
@@ -327,6 +378,18 @@ export async function createPageController({
     // Frameworks can clone our host but not its shadow button. An empty clone
     // still takes space beside the name; only the live control should remain.
     for (const slot of query(root, '[data-0xtagger-edit]')) if (!slot.shadowRoot) slot.remove();
+    // cloneNode also copies a previous row's label. It may now show a
+    // different address, or no wallet at all. Validate the original display.
+    for (const copy of query(root, `[${ADDRESS}]`)) {
+      if (targets.has(copy)) continue;
+      copy.removeAttribute(ADDRESS);
+      if (copy.hasAttribute(ANCHOR)) releaseAnchor(copy);
+      for (const shown of query(copy, `[${TAG}]`)) {
+        if (copy.getAttribute('aria-description') === `0xtagger: ${shown.getAttribute(TAG)}`) copy.removeAttribute('aria-description');
+        restore(shown);
+      }
+      restore(copy);
+    }
     const claims = new Map();
     for (const item of adapter.scan(root, { document: doc, url: url() })) {
       const target = validate(item);
@@ -349,6 +412,7 @@ export async function createPageController({
       if (previous && previous.address === target.address && previous.network === target.network) {
         target.description = previous.description; target.editButton = previous.editButton;
         target.nameLine = previous.nameLine;
+        target.anchor = previous.anchor;
       }
       else if (previous) remove(element);
       // What the display said when the adapter last vouched for it, so a repaint
@@ -486,7 +550,11 @@ export async function createPageController({
         if (nodes.length && nodes.every(node => node.nodeType === 1 && node.matches(UI))) {
           // A framework may discard just the line we inserted while keeping
           // its address node. Put that line back on the next scan.
-          if ([...change.removedNodes].some(node => node.matches('[data-0xtagger-name-line]'))) schedule(element);
+          for (const node of change.removedNodes) {
+            if (node.matches('[data-0xtagger-name-line]')) schedule(element);
+            const owner = buttonOwners.get(node);
+            if (!node.isConnected && targets.get(owner)?.editButton === node) schedule(owner);
+          }
           continue;
         }
       }
@@ -608,7 +676,11 @@ export async function createPageController({
   // Only independently scrolling panels need a correction. The page itself
   // scrolls the absolute editor in the same browser frame as its address.
   listen(doc, 'scroll', event => { if (event.target !== doc) position(); }, { capture: true, passive: true });
-  listen(win, 'resize', () => position(true), { passive: true });
+  listen(win, 'resize', () => {
+    position(true);
+    // CSS breakpoints can move a display between a grid and an inline row.
+    if (adapter?.textOnly) schedule();
+  }, { passive: true });
   // A system scheme change can repaint a website without touching its DOM, so
   // nothing else would tell us the surface our tags sit on has moved.
   listen(win.matchMedia('(prefers-color-scheme: dark)'), 'change', () => schedule());
