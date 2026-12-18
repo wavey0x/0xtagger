@@ -131,3 +131,25 @@ export function tagPalette(color) {
   const dark = swatches[color]?.[1] || legible(color, DARK_PAGE, 1);
   return { light: { tag: light, glyph: light }, dark: { tag: dark, glyph: dark } };
 }
+
+// Prism lays a colour's neighbouring hues through the letters as one loop, so
+// it tiles without a seam. Every stop is held to the same page as a single
+// colour is. Ink has no hue to fan, so it takes the whole wheel: one even turn
+// on dark pages, and on light ones a sweep that skips the yellows and greens
+// which cannot be both bright and dark enough to read.
+const turn = degrees => degrees * Math.PI / 180;
+const loop = stops => [...stops, ...stops.slice(0, -1).reverse()];
+export function tagPrism(color) {
+  const { light, dark } = tagPalette(color);
+  const fan = (tag, page, end) => {
+    const { L, C, H } = oklch(tag);
+    return loop([-55, 0, 55].map(by => legible(hex({ L, C: C * 1.1 + .03, H: H + turn(by) }), page, end)));
+  };
+  if (color !== 'ink') return { light: fan(light.tag, LIGHT_PAGE, 0), dark: fan(dark.tag, DARK_PAGE, 1) };
+  const sweep = [[195, .1], [255, .16], [300, .19], [350, .19], [30, .17]];
+  const wheel = [25, 70, 115, 160, 205, 250, 295, 340, 25];
+  return {
+    light: loop(sweep.map(([H, C]) => legible(hex({ L: .52, C, H: turn(H) }), LIGHT_PAGE, 0))),
+    dark: wheel.map(H => legible(hex({ L: .82, C: .12, H: turn(H) }), DARK_PAGE, 1)),
+  };
+}

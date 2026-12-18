@@ -801,9 +801,22 @@ test('contradictory address evidence disqualifies only that element; generic det
 const legible = async (page, surface) => {
   await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute('data-0xtagger-surface'))).toBe(surface);
   const behind = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-  const painted = await page.locator('#first').evaluate(element => getComputedStyle(element, '::before').color);
+  // A name is read in its colour, unless hues are laid through its letters,
+  // and against the page, unless it brings a filled chip of its own.
+  const name = await page.locator('#first').evaluate(element => {
+    const style = getComputedStyle(element, '::before');
+    const through = style.backgroundClip === 'text';
+    return {
+      inks: through ? style.backgroundImage.match(/rgb\([^)]+\)/g) : [style.color],
+      chip: !through && /^rgb\(/.test(style.backgroundColor) && style.backgroundColor,
+    };
+  });
   const glyph = await edit(page).evaluate(element => getComputedStyle(element).color);
-  expect(contrast(painted, behind), `${surface}: tag on the page`).toBeGreaterThanOrEqual(4.5);
+  expect(name.inks.length, `${surface}: the name is painted`).toBeGreaterThan(0);
+  for (const ink of name.inks) {
+    expect(contrast(ink, name.chip || behind), `${surface}: tag on the page`).toBeGreaterThanOrEqual(4.5);
+  }
+  if (name.chip) expect(contrast(name.chip, behind), `${surface}: a filled tag on the page`).toBeGreaterThanOrEqual(4.5);
   expect(contrast(glyph, behind), `${surface}: tag button on the page`).toBeGreaterThanOrEqual(4.5);
 };
 

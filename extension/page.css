@@ -30,9 +30,9 @@ a[data-0xtagger-anchor] {
   text-shadow: none !important;
 }
 [data-0xtagger-text][data-0xtagger-tag]::before {
-  font-size: clamp(12px, 1em, 20px);
+  font-size: calc(clamp(12px, 1em, 20px) * var(--0xtagger-tag-scale, 1));
   line-height: 1.35;
-  -webkit-text-fill-color: currentColor;
+  -webkit-text-fill-color: var(--0xtagger-tag-fill, currentColor);
   vertical-align: baseline;
 }
 [data-0xtagger-text][data-0xtagger-tag]:not([data-0xtagger-clip])::before {
@@ -65,28 +65,35 @@ a[data-0xtagger-tag]:not([data-0xtagger-text]), code[data-0xtagger-tag]:not([dat
   font: 700 14px/1.5 system-ui, sans-serif;
   font-weight: var(--0xtagger-tag-weight, 640);
   font-family: var(--0xtagger-tag-font, system-ui, sans-serif);
-  letter-spacing: normal;
+  font-size: calc(14px * var(--0xtagger-tag-scale, 1));
+  letter-spacing: var(--0xtagger-tag-tracking, normal);
   text-transform: none;
   white-space: nowrap;
-  color: var(--0xtagger-tag, var(--0xtagger-accent));
-  -webkit-text-fill-color: currentColor;
+  color: var(--0xtagger-tag-text, var(--0xtagger-tag, var(--0xtagger-accent)));
+  -webkit-text-fill-color: var(--0xtagger-tag-fill, currentColor);
   text-shadow: none;
   text-decoration-line: var(--0xtagger-underline, none);
   text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
   text-decoration-thickness: 1px;
   text-underline-offset: .16em;
-  background-color: var(--0xtagger-tint, transparent);
+  background: var(--0xtagger-tag-back, transparent);
+  background-clip: var(--0xtagger-tag-clip, border-box);
   border-radius: .3em;
   box-sizing: border-box;
   padding-inline: var(--0xtagger-inset-x, 0);
   pointer-events: none;
 }
-/* No metrics change on hover. Theme swaps take effect immediately. */
+/* No metrics change on hover. Theme swaps take effect immediately. Marker's
+   stroke grows to cover the name and Prism's hues slide a third of their
+   loop; both are the resting background moved, never a second box. */
 @media (hover: hover) {
   [data-0xtagger-tag]:hover::before {
-    color: var(--0xtagger-tag-hover, var(--0xtagger-accent));
+    color: var(--0xtagger-tag-text-hover, var(--0xtagger-tag-hover, var(--0xtagger-accent)));
     text-decoration-color: currentColor;
-    transition: color 120ms ease, text-decoration-color 120ms ease;
+    background: var(--0xtagger-tag-back-hover, var(--0xtagger-tag-back, transparent));
+    background-clip: var(--0xtagger-tag-clip, border-box);
+    transition: color 120ms ease, text-decoration-color 120ms ease, background-color 120ms ease,
+      background-size 160ms ease, background-position 600ms ease;
   }
 }
 /* On the one display a page is about, the address stays in view behind the
@@ -110,7 +117,7 @@ a[data-0xtagger-tag]:not([data-0xtagger-text]), code[data-0xtagger-tag]:not([dat
   white-space: normal;
 }
 [data-0xtagger-short]::before {
-  font-size: var(--0xtagger-size, 14px);
+  font-size: calc(var(--0xtagger-size, 14px) * var(--0xtagger-tag-scale, 1));
   white-space: normal;
   overflow-wrap: anywhere;
 }

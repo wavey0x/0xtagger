@@ -61,8 +61,11 @@ export function appearancePanel({ tell, onReloadNeeded }) {
     preview.replaceSync(tagAppearance(choice).css);
     for (const radio of panel.querySelectorAll('[type=radio]')) radio.checked = choice[radio.name] === radio.value;
     for (const group of panel.querySelectorAll('.segments')) {
+      // Seven styles wrap onto a second row; the marker follows in both axes.
       const selected = [...group.children].indexOf(group.querySelector('input:checked').parentElement);
-      group.style.setProperty('--selected', `${selected * 100}%`);
+      const columns = Number(getComputedStyle(group).getPropertyValue('--choices'));
+      group.style.setProperty('--selected', `${selected % columns * 100}%`);
+      group.style.setProperty('--selected-row', `${Math.floor(selected / columns) * 100}%`);
     }
     $('#color-name').textContent = colors[choice.color] || choice.color;
     $('#look-reset').disabled = same(choice, DEFAULT_LOOK);
