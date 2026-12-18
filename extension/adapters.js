@@ -1,4 +1,4 @@
-import { parseAddress, query, usableName, UI } from './shared.js';
+import { parseAddress, query, usableName, UI, UNSAFE_HOST } from './shared.js';
 import { etherscanNetwork, explorerNetwork, safeNetwork, scopeOf } from './networks.js';
 import { addressGroup, addressLink, addressText, collect } from './detect.js';
 
@@ -684,21 +684,34 @@ const yriskAdapter = site({
   },
 });
 
+const controls = 'label,summary,[role="textbox"],[role="searchbox"],[role="combobox"],' +
+  '[role="switch"],[role="checkbox"],[role="radio"],[role="option"],[role="tab"],[role="menuitem"]';
+
+// closest() stops at a component's boundary. A wallet in its template, or
+// passed in through a slot, can still be part of an outer button or editor.
+function insideControl(element) {
+  if (element.closest(controls) || element.shadowRoot) return true;
+  for (let node = element; node; ) {
+    const outside = node.assignedSlot || (node.parentElement ? null : node.getRootNode().host);
+    if (outside?.closest(`${UNSAFE_HOST},${controls},a[href]`)) return true;
+    node = outside || node.parentElement;
+  }
+  return false;
+}
+
 const genericAdapter = site({
   id: 'This site',
   matches: () => true,
   probe: () => ({ status: 'ready' }),
   textOnly: true,
   scanRoot: addressGroup,
-  watch: ['aria-hidden', 'tabindex'],
+  watch: ['aria-hidden', 'tabindex', 'slot'],
   rules: {
     candidates: addressText,
     // Attributes can contradict an otherwise complete display, never supply
     // an identity on their own. Unknown controls keep their own presentation.
     attributes: ['data-address', 'data-full-address', 'data-clipboard-text', 'title', 'aria-label'],
-    skip: element => element.closest('label,summary,[role="textbox"],[role="searchbox"],[role="combobox"],' +
-      '[role="switch"],[role="checkbox"],[role="radio"],[role="option"],[role="tab"],[role="menuitem"]') ||
-      !element.checkVisibility({ opacityProperty: true }),
+    skip: element => insideControl(element) || !element.checkVisibility({ opacityProperty: true }),
   },
 });
 

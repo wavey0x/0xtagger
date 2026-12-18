@@ -21,6 +21,13 @@ const STYLE = 'data-0xtagger-style';
 const WEIGHT = 'data-0xtagger-weight';
 const PAINT = 'data-0xtagger-paint';
 const abbreviate = address => `${address.slice(0, 6)}…${address.slice(-4)}`;
+const layoutParent = element => element.assignedSlot?.parentElement || element.parentElement || element.getRootNode().host;
+
+async function componentStyles() {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(await (await fetch(new URL('page.css', import.meta.url))).text());
+  return sheet;
+}
 
 export async function createPageController({
   url = () => new URL(location.href), state: initialState, look: initialLook,
@@ -58,7 +65,8 @@ export async function createPageController({
   const hiddenTags = new Set();
   const watchers = new Set();
 
-  const overlay = await createOverlay(doc, win);
+  const [overlay, pageSheet] = await Promise.all([createOverlay(doc, win), componentStyles()]);
+  const components = new Map();
   // Keep the editor beside the row it belongs to, while there still is one.
   // The editor sits by the tag that opened it, which on a long row can be far
   // from where the address starts.
@@ -150,7 +158,8 @@ export async function createPageController({
     // A new grid item displaces the site's next control. Stay in the
     // cell for text; beside a link, anchor a sibling outside the grid flow
     // so a press on either control still belongs to that control alone.
-    if (adapter.textOnly && anchor.parentElement && win.getComputedStyle(anchor.parentElement).display.includes('grid')) {
+    const parent = layoutParent(anchor);
+    if (adapter.textOnly && parent && win.getComputedStyle(parent).display.includes('grid')) {
       return anchor.matches('a[href]') ? { beside: anchor } : { inside: anchor };
     }
     if (adapter.textOnly && anchor.matches('td,th,li')) return { inside: anchor };
@@ -158,7 +167,7 @@ export async function createPageController({
     // glyph, so there it goes beside the box rather than inside it.
     const carries = box => {
       const style = win.getComputedStyle(box);
-      return style.display.startsWith('inline') || style.overflow !== 'visible' || row(box.parentElement);
+      return style.display.startsWith('inline') || style.overflow !== 'visible' || row(layoutParent(box));
     };
     // Annotating a name inside a link leaves the glyph inside the link, which
     // is a button nested in one more thing that answers a press. Where the row
@@ -227,8 +236,13 @@ export async function createPageController({
     }
     const after = position.after || position.beside;
     if (after) {
+      if (after.slot && slot.slot !== after.slot) slot.slot = after.slot;
+      else if (!after.slot) slot.removeAttribute('slot');
       if (after.nextSibling !== slot) after.after(slot);
-    } else if (slot.parentNode !== position.inside) position.inside.append(slot);
+    } else if (slot.parentNode !== position.inside) {
+      slot.removeAttribute('slot');
+      position.inside.append(slot);
+    }
   }
   function releaseAnchor(link) {
     if (!link) return;
@@ -259,6 +273,7 @@ export async function createPageController({
     target.editButton?.remove();
   }
   function clear() {
+    for (const root of components.keys()) forgetComponent(root);
     for (const element of targets.keys()) remove(element);
     for (const node of doc.querySelectorAll('[data-0xtagger-name-line],[data-0xtagger-edit]')) node.remove();
     editor?.updateVisibility();
@@ -292,8 +307,8 @@ export async function createPageController({
       const shown = shownOn(target);
       const style = win.getComputedStyle(shown);
       if (style.display.startsWith('table-') || style.display === 'list-item') return null;
-      const constrained = adapter.textOnly && shown.parentElement &&
-        /flex|grid/.test(win.getComputedStyle(shown.parentElement).display);
+      const parent = layoutParent(shown);
+      const constrained = adapter.textOnly && parent && /flex|grid/.test(win.getComputedStyle(parent).display);
       if (!constrained && !['hidden', 'clip'].includes(style.overflowX)) return null;
       return shown.getAttribute(CLIP) || (style.display.startsWith('inline') ? 'inline' : 'block');
     });
@@ -404,8 +419,12 @@ export async function createPageController({
     }
     // Only targets this branch covers can have gone stale. Disconnected ones
     // are swept once per batch in run(), whatever branch they were found in.
-    for (const element of root === doc ? [...targets.keys()] : query(root, `[${ADDRESS}]`)) {
+    for (const element of query(root, `[${ADDRESS}]`)) {
       if (!claims.has(element)) remove(element);
+    }
+    const tree = root.getRootNode();
+    if (claims.size && components.has(tree) && !tree.adoptedStyleSheets.includes(pageSheet)) {
+      tree.adoptedStyleSheets.push(pageSheet);
     }
     for (const [element, target] of claims) {
       const previous = targets.get(element);
@@ -514,11 +533,15 @@ export async function createPageController({
       // rescan as soon as a page changed in many places at once.
       const branches = roots.has(doc) ? [doc] : [...roots].filter(root => {
         if (!root.isConnected) return false;
-        for (let parent = root.parentNode; parent; parent = parent.parentNode) if (roots.has(parent)) return false;
+        for (let parent = root.parentNode; parent; parent = parent.parentNode || parent.host) if (roots.has(parent)) return false;
         return true;
       });
       const refresh = new Set();
-      for (const root of branches) scan(root, refresh);
+      for (const root of branches) {
+        scan(root, refresh);
+        if (adapter.textOnly) scanComponents(root, refresh);
+      }
+      for (const root of components.keys()) if (!root.host.isConnected) forgetComponent(root);
       paint([...refresh].map(element => targets.get(element)).filter(Boolean));
       for (const element of [...targets.keys()]) if (!element.isConnected) remove(element);
       if (editorTarget) {
@@ -541,9 +564,9 @@ export async function createPageController({
     if (dirty.size > 256) { dirty.clear(); dirty.add(doc); }
     if (!timer) timer = setTimeout(run, scanDelay(cost));
   }
-  const observer = new MutationObserver(changes => {
+  function handleChanges(changes) {
     for (const change of changes) {
-      const element = change.target.nodeType === 1 ? change.target : change.target.parentElement;
+      const element = change.target.nodeType === 1 ? change.target : change.target.parentElement || change.target.host;
       if (!element || element.closest(UI)) continue;
       if (change.type === 'childList') {
         const nodes = [...change.addedNodes, ...change.removedNodes];
@@ -590,13 +613,43 @@ export async function createPageController({
         for (const node of [...change.addedNodes, ...change.removedNodes]) if (node.nodeType === 1 && !node.matches(UI)) schedule(node);
       } else schedule(existing || element);
     }
-  });
+  }
   // Links and presentation always matter; the active adapter adds the
   // attributes its own site keeps address evidence in.
   const WATCHED = ['href', 'class', 'hidden', 'style', 'contenteditable', 'inert', 'role'];
-  function observe() {
-    observer.observe(doc.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true,
+  const observer = new MutationObserver(handleChanges);
+  function observe(tree = doc.documentElement, watcher = observer) {
+    watcher.observe(tree, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true,
       attributeFilter: [...new Set([...WATCHED, ...(adapter?.watch || [])])] });
+  }
+  // Open components have their own mutation, event and CSS boundaries.
+  // Discover them only in the changed branch. Never enter our own controls
+  // or modify the site's component prototypes.
+  const trackScroll = () => position();
+  const trackSlot = event => schedule(event.currentTarget.host);
+  function scanComponents(branch, refresh) {
+    const walker = doc.createTreeWalker(branch, NodeFilter.SHOW_ELEMENT);
+    for (let node = branch; node; node = walker.nextNode()) {
+      const tree = node.shadowRoot;
+      if (!(tree instanceof win.ShadowRoot) || node.closest(UI)) continue;
+      if (!components.has(tree)) {
+        const watcher = new MutationObserver(handleChanges);
+        observe(tree, watcher);
+        tree.addEventListener('scroll', trackScroll, { capture: true, passive: true });
+        tree.addEventListener('slotchange', trackSlot);
+        components.set(tree, watcher);
+      }
+      scan(tree, refresh);
+      scanComponents(tree, refresh);
+    }
+  }
+  function forgetComponent(tree) {
+    components.get(tree).disconnect();
+    components.delete(tree);
+    tree.removeEventListener('scroll', trackScroll, true);
+    tree.removeEventListener('slotchange', trackSlot);
+    const index = tree.adoptedStyleSheets.indexOf(pageSheet);
+    if (index >= 0) tree.adoptedStyleSheets.splice(index, 1);
   }
   observe();
 
@@ -670,7 +723,7 @@ export async function createPageController({
     position();
   }
   listen(doc, 'contextmenu', event => {
-    const element = event.target instanceof win.Element ? event.target.closest(`[${ADDRESS}]`) : null;
+    const element = event.composedPath().find(node => targets.has(node));
     contextTarget = targets.get(element);
   });
   // Only independently scrolling panels need a correction. The page itself

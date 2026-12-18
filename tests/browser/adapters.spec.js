@@ -420,6 +420,85 @@ test.describe('Generic address text', () => {
     await expect(page.getByRole('textbox', { name: 'Tag 1' })).toHaveValue('Treasury');
   });
 
+  test('open components support editing, recycling and teardown without touching nested controls', async ({ page }) => {
+    await start(page, { site: 'https://plain.example', records: [record, { ...record, address: other, tags: ['Payroll'] }],
+      html: `<main><wallet-list></wallet-list><button><wallet-copy></wallet-copy></button></main>
+        <script>
+        const list = document.querySelector('wallet-list').attachShadow({mode:'open'});
+        const siteSheet = new CSSStyleSheet();
+        siteSheet.replaceSync(':host{display:block}');
+        list.adoptedStyleSheets = [siteSheet];
+        list.innerHTML = '<wallet-row></wallet-row>';
+        const row = list.firstChild.attachShadow({mode:'open'});
+        row.innerHTML = '<a href="#wallet">${address}</a><button>Copy</button>';
+        row.lastChild.onclick = () => window.copied = row.firstChild.textContent;
+        document.querySelector('wallet-copy').attachShadow({mode:'open'}).innerHTML = '<span>${address}</span>';
+        window.row = row;
+        window.list = list;
+        window.siteSheet = siteSheet;
+        </script>` });
+    const wallet = page.locator('wallet-row a');
+    await expect(wallet).toHaveAttribute('data-0xtagger-tag', 'Treasury');
+    await expect(page.locator('wallet-copy [data-0xtagger-address]')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Edit wallet tags' }).click();
+    const field = page.getByRole('textbox', { name: 'Tag 1', exact: true });
+    await field.fill('Treasury draft');
+    await page.evaluate(at => { window.row.firstChild.textContent = at; }, other);
+    await expect(wallet).toHaveAttribute('data-0xtagger-tag', 'Payroll');
+    await expect(field).toHaveValue('Treasury draft');
+    await field.press('Enter');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(await page.evaluate(() => window.saves.map(save => save.address))).toEqual([address]);
+    await page.getByRole('button', { name: 'Copy', exact: true }).click();
+    expect(await page.evaluate(() => window.copied)).toBe(other);
+    await page.evaluate(() => { window.list.host.setAttribute('contenteditable', 'true'); });
+    await expect(wallet).not.toHaveAttribute('data-0xtagger-address');
+    await page.evaluate(() => { window.list.host.removeAttribute('contenteditable'); });
+    await expect(wallet).toHaveAttribute('data-0xtagger-tag', 'Payroll');
+    await page.evaluate(() => window.controller.stop());
+    await expect(page.locator('[data-0xtagger-ui],[data-0xtagger-address],[data-0xtagger-tag]')).toHaveCount(0);
+    await expect(wallet).toHaveText(other);
+    expect(await page.evaluate(() => window.list.adoptedStyleSheets.includes(window.siteSheet))).toBe(true);
+  });
+
+  test('wallets mounted inside an open component join and leave live page counts', async ({ page }) => {
+    await start(page, { site: 'https://plain.example', html: '<main></main>' });
+    await page.evaluate(() => {
+      window.controller.watchCounts(value => { window.counts = value; });
+      const host = document.createElement('wallet-card');
+      window.card = host.attachShadow({mode:'open'});
+      document.querySelector('main').append(host);
+    });
+    await page.evaluate(at => { window.card.innerHTML = '<span>' + at + '</span>'; }, address);
+    await expect.poll(() => page.evaluate(() => window.counts)).toMatchObject({ total: 1, tagged: 1 });
+    await page.evaluate(() => { window.card.innerHTML = '<p>Loading</p>'; });
+    await expect.poll(() => page.evaluate(() => window.counts.total)).toBe(0);
+    await page.evaluate(at => { window.card.innerHTML = '<span>' + at + '</span>'; }, other);
+    await expect.poll(() => page.evaluate(() => window.counts)).toMatchObject({ total: 1, tagged: 0 });
+    await page.evaluate(() => window.card.host.remove());
+    await expect.poll(() => page.evaluate(() => window.counts.total)).toBe(0);
+    expect(await page.evaluate(() => window.card.querySelector('[data-0xtagger-ui]'))).toBeNull();
+  });
+
+  test('a slotted wallet follows its site control when reassigned', async ({ page }) => {
+    await start(page, { site: 'https://plain.example',
+      html: `<wallet-card><span slot="copy">${address}</span></wallet-card>
+        <script>
+          document.querySelector('wallet-card').attachShadow({mode:'open'}).innerHTML =
+            '<button><slot name="copy"></slot></button><slot name="wallet"></slot>';
+        </script>` });
+    const wallet = page.locator('wallet-card > span[slot="copy"]');
+    await expect(wallet).not.toHaveAttribute('data-0xtagger-address');
+    await wallet.evaluate(node => { node.slot = 'wallet'; });
+    const button = page.getByRole('button', { name: 'Edit wallet tags' });
+    await button.click();
+    await expect(page.getByRole('textbox', { name: 'Tag 1', exact: true })).toHaveValue('Treasury');
+    await page.keyboard.press('Escape');
+    await page.locator('wallet-card > span[data-0xtagger-address]').evaluate(node => { node.slot = 'copy'; });
+    await expect(button).toHaveCount(0);
+    await expect(wallet).toHaveText(address);
+  });
+
   test('recognizes whole addresses regardless of casing or adjacent text boundaries', async ({ page }) => {
     await start(page, { site: 'https://plain.example/wallets', html: `<main>
       <span id="uppercase">${address.toUpperCase()}</span><span id="prefix"></span><span id="split"></span>
