@@ -412,6 +412,13 @@ test('installed extension: a book that works with no setup, moving it to a serve
     expect(Date.now() - importing).toBeLessThan(5000);
     await expect(reopened.locator('#results tr')).toHaveCount(250);
     await expect(reopened.locator('#shown')).toContainText('Showing 250 of 301');
+    // The complete book remains browsable when a name is not known in advance.
+    await reopened.getByRole('button', { name: 'Show more' }).click();
+    await expect(reopened.locator('#results tr')).toHaveCount(301);
+    const last = reopened.locator('.record').last();
+    await last.click();
+    await reopened.getByRole('textbox', { name: 'Tag 1' }).press('Escape');
+    await expect(last).toBeFocused();
     await reopened.locator('#search').fill('Carried in 199');
     await expect(reopened.locator('#results tr')).toHaveCount(1);
     await expect(reopened.locator('#shown')).toBeHidden();
@@ -740,7 +747,12 @@ test('installed extension: a file is reviewed before it lands, and a page cannot
     // Changing the one network choice reworks the screen before anything lands.
     await book.locator('#review-network').fill('8453');
     await expect(book.locator('#review-rows')).toContainText('Base');
+    await book.getByRole('button', { name: 'Leave out dudesahn' }).click();
+    await expect(book.locator('#confirm-import')).toBeDisabled();
     await book.locator('#review-network').fill('');
+    await book.getByRole('button', { name: 'Put back dudesahn' }).click();
+    await expect(book.getByRole('button', { name: 'Leave out dudesahn' })).toBeFocused();
+    await expect(book.locator('#confirm-import')).toHaveText('Import 1 name');
 
     await book.locator('#confirm-import').click();
     await expect(book.locator('#review')).toBeHidden();

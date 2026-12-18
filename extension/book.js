@@ -1,9 +1,9 @@
 import { $, emptyState, currentSnapshot, syncText, bookPicker, connectForm, dismissDialog, tooltips } from './ui.js';
-import { parseAddress, normalizeScope, readBookFile, reviewImport, sourceName, searchEntries, filterEntries } from './shared.js';
+import { parseAddress, recordKey, normalizeScope, readBookFile, reviewImport, sourceName, searchEntries, filterEntries } from './shared.js';
 import { scopeName } from './networks.js';
 import { checksumAddress } from './checksum.js';
 import { createEditor, editorStyles } from './editor.js';
-import { COPY_ICON, TRASH_ICON, confirmCopied } from './icons.js';
+import { COPY_ICON, PENCIL_ICON, TRASH_ICON, confirmCopied } from './icons.js';
 
 export async function startBook({ rpc, watchBook, watchPending = () => {}, watchSearch = () => {}, manageBooks = false }) {
 let state = emptyState;
@@ -13,7 +13,10 @@ let entries = [];
 let visibleRows = [];
 let removal = null;
 let addingTo = null;
-const tell = error => { $('#message').textContent = error?.message || String(error || ''); };
+const tell = (message, success = false) => {
+  $('#message').classList.toggle('success', success);
+  $('#message').textContent = message?.message || String(message || '');
+};
 const shadow = $('#editor-host').attachShadow({ mode: 'open' });
 // Paint the saved book once, rather than an unfinished shell and an empty book.
 const ready = Promise.all([editorStyles(shadow), rpc({ type: 'State' })]);
@@ -41,7 +44,10 @@ const picker = manageBooks ? bookPicker({
 $('#location').closest('.connection-line').hidden = !manageBooks;
 function render(next = state) {
   if (!currentSnapshot(next, state)) return;
-  if (next.activeBook !== state.activeBook) $('#search').value = '';
+  const switched = next.activeBook !== state.activeBook;
+  const updated = switched || next.records !== state.records || next.readOnly !== state.readOnly;
+  if (switched) { $('#search').value = ''; limit = SHOWN; tell(''); }
+  if (updated) indexBook(next, switched || next.readOnly !== state.readOnly);
   state = next;
   picker(state);
   // A confirmation belongs to the book named in its text. Another open
@@ -58,6 +64,7 @@ function render(next = state) {
   }
   $('#add-address').hidden = Boolean(state.readOnly);
   $('#import').hidden = Boolean(state.readOnly);
+  $('#read-only').hidden = !state.readOnly;
   $('#location').disabled = busy;
   // Only a book kept somewhere else can be out of date with what it holds.
   $('#refresh').hidden = state.bookKind !== 'server';
@@ -65,17 +72,9 @@ function render(next = state) {
   $('#remove-book').dataset.tip = state.books.length < 2 ? '0xtagger keeps at least one address book.' : 'Remove this address book';
   $('#refresh').disabled = busy || $('#refresh').hasAttribute('aria-busy');
   $('#export').disabled = !state.records.length;
-  $('#sync').textContent = busy ? 'Connecting…' : syncText(state);
+  $('#sync').textContent = syncText(state);
   $('#sync').dataset.tip = state.error || '';
   $('#sync').dataset.offline = String(Boolean(state.error));
-  const count = new Set(state.records.map(record => record.address)).size;
-  $('#count').textContent = `${count.toLocaleString()} address${count === 1 ? '' : 'es'}`;
-  // Sorted by name, so the order is a property of the book rather than of the
-  // order it happened to be written in.
-  entries = searchEntries(state.records)
-    .map(entry => ({ ...entry, row: null }))
-    .sort((one, two) => one.record.tags[0].localeCompare(two.record.tags[0]) ||
-      one.record.address.localeCompare(two.record.address));
   if (editor) editor.updateState(state);
   // A review is a decision about one book. If that book moved under it, what
   // it would add is worked out again; if you left that book entirely, the
@@ -85,36 +84,94 @@ function render(next = state) {
     const left = state.books.find(item => item.id === pending.book)?.name;
     showReview(false);
     tell(`Those names were for ${left || 'another address book'}. Import them again from here.`);
-  } else if (pending && !busy) renderReview();
+  } else if (pending && !busy && (updated || pending.retry)) renderReview();
   search();
 }
-async function edit(address, scope = 'global') {
+const keyOf = record => recordKey(record.address, record.scope);
+function indexBook(next, reset) {
+  const count = new Set(next.records.map(record => record.address)).size;
+  $('#count').textContent = `${count.toLocaleString()} address${count === 1 ? '' : 'es'}`;
+  // Reading a new revision should leave unrelated rows, their checksums
+  // and any copy feedback alone. Cache only rows the user has visited.
+  const previous = new Map();
+  if (!reset) for (const entry of entries) if (entry.row) previous.set(keyOf(entry.record), entry);
+  entries = searchEntries(next.records);
+  for (const entry of entries) {
+    const held = previous.get(keyOf(entry.record));
+    if (held && held.record.version === entry.record.version) entry.row = held.row;
+  }
+  entries.sort((one, two) => one.record.tags[0].localeCompare(two.record.tags[0]) ||
+    one.record.address.localeCompare(two.record.address) || one.record.scope.localeCompare(two.record.scope));
+}
+async function edit(address, scope = 'global', trigger) {
   if (state.readOnly) return;
   if (editor && !(await editor.leave())) return;
   if (editor) return;
+  const book = state.activeBook;
+  const index = visibleRows.indexOf(trigger?.closest('tr'));
+  shadow.host.classList.add('editing');
   editor = createEditor(shadow, { address, scope, state, modal: true, descriptions: true,
     save: draft => rpc({ type: 'Save', draft }),
-    close: () => { editor = null; shadow.replaceChildren(); $('#search').focus(); },
+    close: () => {
+      editor = null;
+      shadow.replaceChildren();
+      shadow.host.classList.remove('editing');
+      // A save can re-sort the book, remove this row or replace its button.
+      // Keep the reader on that wallet and network, or on the next result.
+      let back;
+      if (book === state.activeBook && !state.readOnly) {
+        if (!trigger) back = $('#add-address');
+        else {
+          const row = visibleRows.find(item => item.dataset.key === recordKey(address, scope));
+          back = (row || visibleRows[Math.min(index, visibleRows.length - 1)])?.querySelector('.record');
+        }
+      }
+      (back || $('#search')).focus();
+    },
   });
+}
+function tagNames(record) {
+  const label = document.createElement('strong');
+  label.dir = 'auto';
+  label.textContent = record.tags[0];
+  if (record.tags.length > 1) {
+    const aliases = document.createElement('span');
+    aliases.textContent = record.tags.slice(1).join(' · ');
+    label.append(aliases);
+  }
+  return label;
 }
 function bookRow(record) {
   const displayAddress = checksumAddress(record.address);
   const row = document.createElement('tr');
-  row.innerHTML = '<td class="tag-cell"><button class="record"><strong></strong></button></td><td class="address-cell"><div class="address-value"><code class="address-full"></code><code class="address-short" aria-hidden="true"></code></div></td><td class="network-cell"></td><td class="source-cell"></td>';
+  row.dataset.key = keyOf(record);
+  row.innerHTML = '<td class="tag-cell"><button class="record"></button></td><td class="address-cell"><div class="address-value"><code class="address-full"></code><code class="address-short" aria-hidden="true"></code></div></td><td class="network-cell"></td><td class="source-cell"></td>';
   const open = row.querySelector('.record');
-  open.querySelector('strong').textContent = record.tags.join(' · ');
-  open.dataset.tip = displayAddress; open.setAttribute('aria-label', `Edit tags for ${displayAddress}`);
+  const label = tagNames(record);
   if (state.readOnly) {
-    const label = document.createElement('strong');
-    label.textContent = record.tags.join(' · ');
-    label.title = record.description || displayAddress;
+    label.dataset.tip = displayAddress;
     open.replaceWith(label);
-  } else open.onclick = () => edit(record.address, record.scope);
+    if (record.description) {
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = 'Description';
+      details.append(summary, record.description);
+      label.after(details);
+    }
+  } else {
+    open.innerHTML = PENCIL_ICON;
+    open.prepend(label);
+    open.dataset.tip = displayAddress;
+    open.setAttribute('aria-label', `Edit tags for ${record.tags.join(', ')} on ${scopeName(record.scope)}, ${displayAddress}`);
+    open.onclick = () => edit(record.address, record.scope, open);
+  }
   row.querySelector('.address-full').textContent = displayAddress;
   row.querySelector('.address-short').textContent = `${displayAddress.slice(0, 8)}…${displayAddress.slice(-4)}`;
   row.querySelector('.address-cell').setAttribute('aria-label', displayAddress);
   row.querySelector('.network-cell').textContent = scopeName(record.scope);
-  row.querySelector('.source-cell').textContent = sourceName(record.source) || '—';
+  const source = row.querySelector('.source-cell');
+  source.textContent = sourceName(record.source) || '—';
+  if (!record.source) source.classList.add('unknown');
   const copy = document.createElement('button'); copy.className = 'quiet icon copy'; copy.innerHTML = COPY_ICON;
   copy.setAttribute('aria-label', `Copy ${displayAddress}`); copy.dataset.tip = `Copy ${displayAddress}`;
   copy.onclick = async () => {
@@ -136,17 +193,33 @@ function bookRow(record) {
 // A screenful at a time. Building a row for every address in a large book
 // costs seconds and shows nobody anything: searching is how you find one.
 const SHOWN = 250;
+let limit = SHOWN;
 function search() {
-  const matches = filterEntries(entries, $('#search').value);
-  // Cache rows and checksums per snapshot; searches only filter the local book.
-  const rows = matches.slice(0, SHOWN).map(entry => entry.row ||= bookRow(entry.record));
+  const query = $('#search').value.trim();
+  const matches = query ? filterEntries(entries, query) : entries;
+  const rows = matches.slice(0, limit).map(entry => entry.row ||= bookRow(entry.record));
   if (rows.length !== visibleRows.length || rows.some((row, index) => row !== visibleRows[index])) {
-    $('#results').replaceChildren(...rows); visibleRows = rows;
+    const current = document.activeElement;
+    const key = current.closest('#results tr')?.dataset.key;
+    const results = $('#results');
+    if (rows.length > visibleRows.length && visibleRows.every((row, i) => row === rows[i])) {
+      results.append(...rows.slice(visibleRows.length));
+    } else {
+      results.replaceChildren(...rows);
+      if (key) {
+        const row = rows.find(item => item.dataset.key === key);
+        const button = row?.querySelector(current.matches('.copy') ? '.copy' : '.record');
+        (button || $('#search')).focus({ preventScroll: true });
+      }
+    }
+    visibleRows = rows;
   }
+  $('.records-table').hidden = !matches.length;
   $('#empty').hidden = Boolean(matches.length);
-  $('#empty p').textContent = state.records.length ? 'No matching tags or addresses.' : 'No addresses tagged yet.';
+  if (!matches.length) $('#empty p').textContent = state.records.length ? 'No matches found.' : 'No addresses tagged yet.';
   // A search that found nothing is not the moment to explain importing.
   $('#empty-hint').hidden = state.readOnly || Boolean(state.records.length);
+  $('#clear-search').hidden = !state.records.length;
   // A book that opens with nothing in it, beside the one left behind holding
   // something, offers to carry those names over — here, where the emptiness
   // is, rather than in a dialog that has to be answered. It waits, it never
@@ -160,9 +233,20 @@ function search() {
       : `Copy ${many.toLocaleString()} address${many === 1 ? '' : 'es'} from ${carry.name}`;
     $('#copy-in').disabled = busy;
   }
-  $('#shown').hidden = matches.length <= SHOWN;
-  $('#shown').textContent = `Showing ${SHOWN} of ${matches.length.toLocaleString()}. Search to narrow.`;
+  $('#shown').hidden = matches.length <= limit;
+  $('#shown span').textContent = `Showing ${rows.length.toLocaleString()} of ${matches.length.toLocaleString()}`;
 }
+$('#more').onclick = () => {
+  const first = visibleRows.length;
+  limit += SHOWN;
+  search();
+  visibleRows[first]?.querySelector('.record, .copy').focus({ preventScroll: true });
+};
+$('#clear-search').onclick = () => {
+  $('#search').value = '';
+  newSearch();
+  $('#search').focus();
+};
 // The same write a file gets: one transaction, bound to the book it is offered
 // for, refusing anything that arrived in the meantime.
 $('#copy-in').onclick = async () => {
@@ -171,16 +255,25 @@ $('#copy-in').onclick = async () => {
   busy = true; render();
   try {
     const result = await rpc({ type: 'CopyBook', from: carry.id, into: state.activeBook });
-    tell(`${result.added.toLocaleString()} name${result.added === 1 ? '' : 's'} copied from ${carry.name}.`);
+    tell(`${result.added.toLocaleString()} name${result.added === 1 ? '' : 's'} copied from ${carry.name}.`, true);
   } catch (error) {
     tell(error?.status === 409 ? 'That book changed. Open it again to see what is there.' : error);
   } finally { busy = false; render(); }
 };
-$('#search').oninput = search;
+function newSearch() {
+  // The toolbar stays in reach in a long book. A new query starts at its
+  // first result even if the previous one was scrolled a long way down.
+  const panel = $('.book-panel');
+  const top = panel.getBoundingClientRect().top;
+  if (top < 0) window.scrollBy(0, top);
+  limit = SHOWN;
+  search();
+}
+$('#search').oninput = newSearch;
 watchSearch(query => {
   $('#search').value = query;
   history.replaceState(null, '', query ? `${location.pathname}?q=${encodeURIComponent(query)}` : location.pathname);
-  search();
+  newSearch();
   if (!editor) $('#search').focus({ preventScroll: true });
 });
 
@@ -240,6 +333,7 @@ const closeAdd = () => {
   addingTo = null;
   addDialog.close(); $('#manual-form').reset();
   $('#manual-form [type="submit"]').disabled = false;
+  $('#manual-form [aria-invalid]')?.removeAttribute('aria-invalid');
   $('#address-error').textContent = '';
   (state.readOnly ? $('#search') : $('#add-address')).focus({ preventScroll: true });
 };
@@ -257,13 +351,25 @@ $('#manual-address').onchange = () => {
 $('#manual-form').onsubmit = event => {
   event.preventDefault();
   if (!addingTo || addingTo.id !== state.activeBook || state.readOnly) return;
+  let field = $('#manual-address');
+  $('#manual-form [aria-invalid]')?.removeAttribute('aria-invalid');
   try {
-    const address = parseAddress($('#manual-address').value.trim());
+    const address = parseAddress(field.value.trim());
     if (!address) throw new Error('Paste a full hexadecimal Ethereum address.');
-    const id = $('#network').value.trim();
+    field = $('#network');
+    const id = field.value.trim();
     const scope = id ? normalizeScope(`eip155:${id}`) : 'global';
     closeAdd(); edit(address, scope); tell('');
-  } catch (error) { $('#address-error').textContent = error.message; }
+  } catch (error) {
+    $('#address-error').textContent = error.message;
+    field.setAttribute('aria-invalid', 'true');
+    field.focus();
+  }
+};
+$('#manual-form').oninput = event => {
+  if (!event.target.hasAttribute('aria-invalid')) return;
+  event.target.removeAttribute('aria-invalid');
+  if (!$('#manual-form [type="submit"]').disabled) $('#address-error').textContent = '';
 };
 $('#refresh').onclick = async () => {
   $('#refresh').disabled = true; $('#refresh').setAttribute('aria-busy', 'true');
@@ -341,7 +447,13 @@ function showReview(on) {
   $('#review').hidden = !on;
   // A second import can arrive while one is being read. It waits rather than
   // interrupting, so closing this one is the moment to look again.
-  if (!on) { pending = null; readPending().catch(tell); }
+  if (!on) {
+    pending = null;
+    $('#review-rows').replaceChildren();
+    $('#review-invalid').open = false;
+    (state.readOnly ? $('#search') : $('#import')).focus({ preventScroll: true });
+    readPending().catch(tell);
+  }
 }
 function review(records, { unnamed = 0, what = '' } = {}) {
   if (state.readOnly) return;
@@ -354,14 +466,20 @@ function review(records, { unnamed = 0, what = '' } = {}) {
   // rather than quietly redirected.
   pending = { records, unnamed, what, scoped, book: state.activeBook, left: new Set(), badScope: '' };
   showReview(true);
-  $('#review-into').textContent = `Into ${state.bookName}${what ? ` · ${what}` : ''}`;
   $('#review-scope').hidden = scoped || !records.length;
   $('#review-network').value = '';
   tell('');
   renderReview();
+  if (pending) {
+    $('#review .table-scroll').scrollTop = 0;
+    $('#review h2').focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }
 }
 function renderReview() {
   if (!pending) return;
+  pending.retry = false;
+  $('#review-into').textContent = `Into ${state.bookName}${pending.what ? ` · ${pending.what}` : ''}`;
   // A network nobody can use is a correction to make, not a reason to throw
   // the screen away: the names stay on it and the button waits.
   let wanted;
@@ -372,33 +490,45 @@ function renderReview() {
   catch (error) { tell(error); showReview(false); return; }
   // Left out by the row a name came in on. A position in a list that is worked
   // out again on every change names a different thing each time it changes.
-  const rows = outcome.add.filter(entry => !pending.left.has(entry.row));
+  pending.choices = outcome.add;
+  const focused = document.activeElement.closest('#review-rows tr')?.dataset.row;
+  $('#review .table-scroll').hidden = !outcome.add.length;
   $('#review-rows').replaceChildren(...outcome.add.map(entry => {
     const row = document.createElement('tr');
-    const out = pending.left.has(entry.row);
-    if (out) row.setAttribute('data-left-out', '');
-    const name = document.createElement('td'); name.textContent = entry.tags.join(' · ');
+    row.dataset.row = entry.row;
+    const name = document.createElement('td'); name.append(tagNames(entry));
     const at = document.createElement('td'); at.className = 'address';
     at.textContent = checksumAddress(entry.address);
     const where = document.createElement('td'); where.textContent = scopeName(entry.scope);
     const drop = document.createElement('td');
     const button = document.createElement('button');
     button.type = 'button'; button.className = 'quiet drop';
-    button.textContent = out ? 'Put back' : 'Leave out';
-    button.setAttribute('aria-label', `${out ? 'Put back' : 'Leave out'} ${entry.tags[0]}`);
+    const reflect = () => {
+      const out = pending.left.has(entry.row);
+      row.toggleAttribute('data-left-out', out);
+      button.textContent = out ? 'Put back' : 'Leave out';
+      button.setAttribute('aria-label', `${button.textContent} ${entry.tags[0]}`);
+    };
+    reflect();
     button.onclick = () => {
-      if (out) pending.left.delete(entry.row); else pending.left.add(entry.row);
-      renderReview();
+      if (!pending.left.delete(entry.row)) pending.left.add(entry.row);
+      reflect();
+      updateSelection();
     };
     drop.append(button);
     row.append(name, at, where, drop);
     return row;
   }));
+  if (focused) {
+    const row = Array.from($('#review-rows').rows).find(row => row.dataset.row === focused);
+    (row?.querySelector('button') || $('#cancel-import')).focus({ preventScroll: true });
+  }
   const said = [];
   if (outcome.kept) said.push(`${outcome.kept} name${outcome.kept === 1 ? '' : 's'} you already have ${outcome.kept === 1 ? 'was' : 'were'} kept`);
   if (pending.unnamed) said.push(`${pending.unnamed} unnamed row${pending.unnamed === 1 ? '' : 's'} skipped`);
-  $('#review-summary').textContent = outcome.add.length ? `${said.join('. ')}${said.length ? '.' : ''}`
-    : said.length ? `All names are already in your book. ${said.join('. ')}.` : 'All names are already in your book.';
+  if (!outcome.add.length && !outcome.kept) said.unshift('No names to import');
+  if (!outcome.add.length && outcome.kept && !outcome.invalid.length) said.unshift('All names are already in your book');
+  $('#review-summary').textContent = said.length ? `${said.join('. ')}.` : '';
   const bad = $('#review-invalid');
   bad.hidden = !outcome.invalid.length;
   bad.querySelector('summary').textContent = `${outcome.invalid.length} row${outcome.invalid.length === 1 ? '' : 's'} could not be read`;
@@ -407,11 +537,17 @@ function renderReview() {
     line.textContent = `Row ${item.row}: ${item.reason[0].toLocaleLowerCase()}${item.reason.slice(1)}`;
     return line;
   }));
+  $('#review-network').setAttribute('aria-invalid', String(Boolean(pending.badScope)));
+  if (pending.badScope) $('#review-summary').textContent = pending.badScope;
+  updateSelection();
+}
+// Excluding a single name does not change any of the other rows. Keep
+// focus, scroll position and the checksums already on screen.
+function updateSelection() {
+  const rows = pending.choices.filter(entry => !pending.left.has(entry.row));
   $('#confirm-import').textContent = rows.length
     ? `Import ${rows.length.toLocaleString()} name${rows.length === 1 ? '' : 's'}` : 'Nothing to import';
   $('#confirm-import').disabled = state.readOnly || busy || !rows.length || Boolean(pending.badScope);
-  $('#review-network').setAttribute('aria-invalid', String(Boolean(pending.badScope)));
-  if (pending.badScope) $('#review-summary').textContent = pending.badScope;
   pending.ready = rows;
 }
 // What the file said, with the one network choice the screen offers applied to
@@ -446,11 +582,14 @@ $('#confirm-import').onclick = async () => {
     const result = await rpc({ type: 'Import', records: review.ready, book: review.book });
     if (pending !== review) return;
     showReview(false);
-    tell(`${result.added.toLocaleString()} name${result.added === 1 ? '' : 's'} imported.`);
+    tell(`${result.added.toLocaleString()} name${result.added === 1 ? '' : 's'} imported.`, true);
   } catch (error) {
     // The screen and what was left out stay exactly as they were; only the
     // comparison against the book is worth doing again.
-    if (pending === review) tell(error?.status === 409 ? 'Some names changed. Review and import again.' : error);
+    if (pending === review) {
+      pending.retry = true;
+      tell(error?.status === 409 ? 'Some names changed. Review and import again.' : error);
+    }
     // Everything the wait disabled comes back, not only the review: the book
     // picker is switched off while a write is in flight and had nothing to
     // switch it on again.
@@ -473,6 +612,6 @@ finally {
   const asked = new URLSearchParams(location.search).get('q');
   if (asked) { $('#search').value = asked; search(); }
   $('.book').hidden = false;
-  $('#search').focus({ preventScroll: true });
+  (pending ? $('#review h2') : $('#search')).focus({ preventScroll: true });
 }
 }

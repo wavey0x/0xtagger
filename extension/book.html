@@ -11,16 +11,24 @@
   </form>
   <main class="book" hidden>
     <header class="book-header"><h1 class="brand" aria-label="0xtagger"><img class="brand-mark" src="icons/mark.svg" alt="0x">tagger</h1>
+      <span id="sync" class="muted" role="status"></span>
       <div class="connection-line">
         <button id="location" aria-label="Address book" aria-haspopup="menu" aria-expanded="false" popovertarget="location-menu"><span>On this device</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
         <div id="location-menu" popover role="menu" aria-label="Your address books"></div>
         <button id="remove-book" class="quiet icon" aria-label="Remove this address book"></button>
       </div>
     </header>
-    <section class="book-heading"><div class="book-title"><h2>Address book</h2><p id="count" class="muted"></p></div><button id="add-address" class="primary">+ Add address</button></section>
+    <section class="book-heading">
+      <div class="book-title"><h2>Address book</h2><p id="count" class="muted"></p><span id="read-only" class="muted" hidden>Read only</span></div>
+      <button id="add-address" class="primary">+ Add address</button>
+    </section>
+    <p id="message" class="message" role="status"></p>
     <section class="panel book-panel">
       <div class="book-tools">
-        <input id="search" type="search" aria-label="Search address book" placeholder="Search tags or addresses" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="off">
+        <div class="book-search">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="6.8" cy="6.8" r="4.7"/><path d="m10.4 10.4 3.5 3.5"/></svg>
+          <input id="search" type="search" aria-label="Search address book" placeholder="Search tags or addresses" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="off">
+        </div>
         <div class="book-actions" role="group" aria-label="Address book actions">
           <button id="refresh" class="quiet icon" aria-label="Sync address book" data-tip="Sync address book"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 5a5.5 5.5 0 1 0 .3 5M13 2v3H10"/></svg></button>
           <button id="import" class="quiet" data-tip="Brings in a 0xtagger export (.json), a Safe address book, or a Safe signer export (.csv)">Import</button>
@@ -28,25 +36,23 @@
           <button id="export" class="quiet">Export book</button>
         </div>
       </div>
-      <div class="table-scroll"><table class="records-table"><thead><tr><th>Tags</th><th>Address</th><th>Network</th><th>Source</th></tr></thead><tbody id="results"></tbody></table></div>
-      <div id="empty"><p></p><button id="copy-in" type="button" class="quiet accent" hidden></button><small id="empty-hint">Drop a file here, or use Import: a 0xtagger export (.json), a Safe address book, or a Safe signer export (.csv).</small></div>
-      <p id="shown" class="muted"></p>
+      <table class="records-table" aria-label="Addresses"><thead><tr><th>Tags</th><th>Address</th><th>Network</th><th>Source</th></tr></thead><tbody id="results"></tbody></table>
+      <div id="empty"><p role="status"></p><button id="copy-in" type="button" class="quiet accent" hidden></button><small id="empty-hint">Add an address or drop a file here. You can import a 0xtagger export, a Safe address book or a Safe signer CSV.</small><button id="clear-search" type="button" class="quiet accent" hidden>Clear search</button></div>
+      <div id="shown" class="muted" hidden><span></span><button id="more" class="quiet accent" type="button">Show more</button></div>
     </section>
     <section id="review" class="panel" hidden>
-      <header class="view-heading"><h2>Import names</h2></header>
+      <header class="view-heading"><h2 tabindex="-1">Import names</h2></header>
       <p id="review-into" class="muted"></p>
       <div id="review-scope" class="review-scope" hidden>
-        <label for="review-network">Network</label>
-        <input id="review-network" inputmode="numeric" autocomplete="off" placeholder="All networks">
-        <small class="muted">This file names no network.</small>
+        <label for="review-network">Chain ID</label>
+        <input id="review-network" inputmode="numeric" autocomplete="off" placeholder="All networks" aria-describedby="network-hint">
+        <small class="muted" id="network-hint">Leave blank to use these names on all networks.</small>
       </div>
       <p id="review-summary" class="muted" role="status"></p>
-      <div class="table-scroll"><table><thead><tr><th>Name</th><th>Address</th><th>Network</th><th><span class="sr-only">Leave out</span></th></tr></thead><tbody id="review-rows"></tbody></table></div>
+      <div class="table-scroll"><table aria-label="Names to import"><thead><tr><th>Name</th><th>Address</th><th>Network</th><th><span class="sr-only">Leave out</span></th></tr></thead><tbody id="review-rows"></tbody></table></div>
       <details id="review-invalid" hidden><summary></summary><ul></ul></details>
       <footer class="form-actions"><span class="spacer"></span><button id="cancel-import" type="button" class="quiet">Cancel</button><button id="confirm-import" type="button" class="primary"></button></footer>
     </section>
-    <footer class="book-footer"><span id="sync" class="muted" role="status"></span></footer>
-    <p id="message" class="message" role="status"></p>
   </main>
   <dialog id="server" class="panel" aria-label="New address book"></dialog>
   <dialog id="remove-dialog" class="panel" aria-labelledby="remove-heading">
@@ -59,7 +65,7 @@
   <dialog id="add-dialog" class="panel" aria-labelledby="add-heading">
     <header class="view-heading"><h2 id="add-heading">Add address</h2><button id="close-add" type="button" class="quiet icon" aria-label="Close address entry">×</button></header>
     <form id="manual-form" novalidate>
-      <label for="manual-address">Address</label><input id="manual-address" type="search" role="textbox" placeholder="Paste a full 0x address" autocomplete="off" spellcheck="false" data-bwignore="true">
+      <label for="manual-address">Address</label><input id="manual-address" type="search" role="textbox" placeholder="Paste a full 0x address" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" data-bwignore="true" required>
       <label for="network">Chain ID <span class="muted">(optional)</span></label><input id="network" inputmode="numeric" autocomplete="off" placeholder="All networks">
       <p id="address-error" class="message" role="alert"></p>
       <footer class="form-actions"><button id="cancel-add" type="button" class="quiet">Cancel</button><button type="submit" class="primary">Add tags</button></footer>
