@@ -1,6 +1,5 @@
 import { hostPermission, normalizeScope, parseAddress } from './shared.js';
-import { TAG_COLORS, TAG_SWATCHES, fromHue, hueOf, isTagColor, tagPalette } from './colors.js';
-import { TAG_STYLES, TAG_WEIGHTS, normalizeLook } from './look.js';
+import { appearancePanel } from './appearance.js';
 import { $, rpc, emptyState, currentSnapshot, syncText, bookPicker, connectForm, watchBook, tooltips } from './ui.js';
 import { quickNetworks, scopeName } from './networks.js';
 import { checksumAddress } from './checksum.js';
@@ -24,7 +23,6 @@ let recordsByAddress;
 let editor = null;
 let chosenScope = 'global';
 let customChain = '';
-let look = normalizeLook();
 let reloadNeeded = false;
 const shadow = $('#editor-host').attachShadow({ mode: 'open' });
 let editorReady;
@@ -477,7 +475,7 @@ $('#lookup').onkeydown = event => {
 };
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector(':popover-open')) return;
-  if (!$('#look').hidden) { event.preventDefault(); closeAppearance(); }
+  if (!$('#look').hidden) { event.preventDefault(); appearance.close(); }
   else if (!$('#home').hidden && $('#lookup').value) { event.preventDefault(); returnToSearch(); }
 });
 $('#lookup-clear').onclick = () => returnToSearch(true);
@@ -519,93 +517,13 @@ $('#import-site').onclick = async () => {
   } catch (error) { tell(error); }
   finally { button.disabled = false; }
 };
-// Appearance is global. Build the palette only when it is opened.
-const colorName = color => TAG_COLORS[color] || TAG_SWATCHES[color] || color;
-function openAppearance() {
-  if (!$('#look-style').options.length) {
-    for (const [id, options] of [['style', TAG_STYLES], ['weight', TAG_WEIGHTS]]) {
-      const select = $('#look-' + id);
-      for (const [value, label] of Object.entries(options)) select.add(new Option(label, value));
-      select.onchange = () => choose({ [id]: select.value });
-    }
-    for (const color of [...Object.keys(TAG_COLORS), ...Object.keys(TAG_SWATCHES)]) {
-      const button = node('button', 'quiet look-swatch');
-      button.type = 'button';
-      button.value = color;
-      button.setAttribute('aria-label', colorName(color));
-      button.dataset.tip = colorName(color);
-      button.onclick = () => choose({ color });
-      $('#look-swatches').append(button);
-    }
-  }
-  $('#home').hidden = true;
-  $('#look').hidden = false;
-  renderLook();
-  $('#look-back').focus();
-}
-function closeAppearance() {
-  $('#look').hidden = true;
-  $('#home').hidden = false;
-  $('#lookup').focus();
-}
-$('#appearance').onclick = openAppearance;
-$('#look-back').onclick = closeAppearance;
-
-function renderLook() {
-  if ($('#look').hidden) return;
-  const mode = theme.matches ? 'dark' : 'light';
-  const set = tagPalette(look.color)[mode];
-  const sample = $('#look-preview');
-  sample.textContent = 'Yearn Treasury';
-  sample.className = 'look-sample look-sample-' + look.style + ' look-weight-' + look.weight;
-  sample.style.setProperty('--sample', set.tag);
-  sample.style.setProperty('--sample-mark', set.mark);
-  sample.style.setProperty('--sample-paint', set.paint);
-  sample.toggleAttribute('data-paint', set.paint !== 'none');
-  $('#look-style').value = look.style;
-  $('#look-weight').value = look.weight;
-  $('#color-name').textContent = colorName(look.color);
-  for (const button of $('#look-swatches').children) {
-    const shade = tagPalette(button.value)[mode];
-    button.setAttribute('aria-pressed', String(look.color === button.value));
-    button.style.setProperty('--sample', button.value === 'rainbow' ? shade.paint : shade.tag);
-  }
-  if (isTagColor(look.color)) {
-    $('#look-hue').value = String(hueOf(look.color));
-    $('#look-hex').value = look.color;
-  } else $('#look-hex').value = '';
-}
-// An unpacked popup can be newer than its running worker. Only offer changes
-// when the worker returns a complete choice, on both opening and saving.
-function receiveLook(value) {
-  look = normalizeLook(value);
-  reloadNeeded = Object.keys(look).some(key => look[key] !== value?.[key]);
-  $('#appearance').disabled = reloadNeeded;
-  if (reloadNeeded && !$('#look').hidden) closeAppearance();
-  else renderLook();
-  renderHealth();
-}
-async function choose(change) {
-  const previous = look;
-  look = normalizeLook({ ...look, ...change });
-  renderLook();
-  const submitted = look;
-  try {
-    const result = await rpc({ type: 'Look', look });
-    if (submitted === look) receiveLook(result?.look);
-  } catch (error) {
-    if (submitted === look) { look = previous; renderLook(); tell(error); }
-  }
-}
-// The free choice: a turn of the hue wheel, or any hex. Dragging previews in
-// the popup at once; the pages hear it when the drag settles.
-$('#look-hue').oninput = event => { look = normalizeLook({ ...look, color: fromHue(Number(event.target.value)) }); renderLook(); };
-$('#look-hue').onchange = event => choose({ color: fromHue(Number(event.target.value)) });
-$('#look-hex').onchange = event => {
-  const value = event.target.value.trim().toLowerCase().replace(/^#?/, '#');
-  if (isTagColor(value)) choose({ color: value }); else renderLook();
-};
-theme.addEventListener('change', renderLook);
+const appearance = appearancePanel({
+  tell,
+  onReloadNeeded(needed) {
+    reloadNeeded = needed;
+    renderHealth();
+  },
+});
 
 tooltips();
 watchBook(() => state, render);
@@ -622,7 +540,7 @@ try {
   $('#site-name').textContent = siteURL?.hostname || '';
   const result = await rpc({ type: 'State', tabId: tab?.id });
   sites = result.sites; health = result.health; render(result.state);
-  receiveLook(result.look);
+  appearance.receive(result.look);
   checkAccess().catch(tell);
   // The popup is only ever open for a moment, so ask while it is, rather than
   // waiting for a button press to make the time above it true. The ask is

@@ -47,7 +47,7 @@ a[data-0xtagger-anchor] {
 }
 [data-0xtagger-text][data-0xtagger-tag] > :is(img,svg) {
   order: -1;
-  margin-inline-end: 4px;
+  margin-inline: 4px;
   flex: none;
 }
 /* A link or a code span gets a box, which keeps the glyph beside it on its row.
@@ -63,23 +63,31 @@ a[data-0xtagger-tag]:not([data-0xtagger-text]), code[data-0xtagger-tag]:not([dat
   /* Fixed units on purpose: rem would resolve against the website's own root
      size, and a 62.5% reset is common enough to shrink tags to 8.75px. */
   font: 700 14px/1.5 system-ui, sans-serif;
-  font-weight: var(--0xtagger-tag-weight, 700);
-  font-size: var(--0xtagger-tag-size, 14px);
+  font-weight: var(--0xtagger-tag-weight, 640);
   font-family: var(--0xtagger-tag-font, system-ui, sans-serif);
   letter-spacing: normal;
   text-transform: none;
   white-space: nowrap;
-  color: var(--0xtagger-tag);
+  color: var(--0xtagger-tag, var(--0xtagger-accent));
+  -webkit-text-fill-color: currentColor;
+  text-shadow: none;
+  text-decoration-line: var(--0xtagger-underline, none);
+  text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: .16em;
+  background-color: var(--0xtagger-tint, transparent);
+  border-radius: .3em;
+  box-sizing: border-box;
+  padding-inline: var(--0xtagger-inset-x, 0);
   pointer-events: none;
-  transition: text-decoration-color 200ms ease, text-underline-offset 200ms ease, background-size 220ms ease;
 }
-/* The name answers the pointer the way the edit glyph does. Each theme moves
-   in its own way below; none of them changes the size of the box. Colour eases
-   in only under the pointer: a page that turns dark repaints its tags at once,
-   never through a passing shade too faint to read. */
-[data-0xtagger-tag]:hover::before {
-  color: var(--0xtagger-tag-hover);
-  transition: color 150ms ease, text-decoration-color 200ms ease, text-underline-offset 200ms ease, background-size 220ms ease;
+/* No metrics change on hover. Theme swaps take effect immediately. */
+@media (hover: hover) {
+  [data-0xtagger-tag]:hover::before {
+    color: var(--0xtagger-tag-hover, var(--0xtagger-accent));
+    text-decoration-color: currentColor;
+    transition: color 120ms ease, text-decoration-color 120ms ease;
+  }
 }
 /* On the one display a page is about, the address stays in view behind the
    name: it is what everything else on the page refers to. */
@@ -89,7 +97,8 @@ a[data-0xtagger-tag]:not([data-0xtagger-text]), code[data-0xtagger-tag]:not([dat
   letter-spacing: normal;
   text-transform: none;
   margin-inline-start: .4em;
-  color: var(--0xtagger-muted);
+  color: var(--0xtagger-trailer, var(--0xtagger-muted));
+  -webkit-text-fill-color: currentColor;
   pointer-events: none;
 }
 /* A name stands in for the address, so it is set in the type the address was
@@ -136,89 +145,14 @@ a[data-0xtagger-tag]:not([data-0xtagger-text]), code[data-0xtagger-tag]:not([dat
   text-overflow: ellipsis;
 }
 
-/* Prominence. L is the original weight; S and M step it back for pages where
-   tags should sit closer to the site's own text. A page heading keeps the size
-   it was given above and takes only the weight. */
-:root[data-0xtagger-weight="s"] { --0xtagger-tag-weight: 450; --0xtagger-tag-size: 13px; }
-:root[data-0xtagger-weight="m"] { --0xtagger-tag-weight: 600; --0xtagger-tag-size: 14px; }
-
-/* Style: how a name is set, whatever its colour. */
-
-/* Rainbow is a colour laid through the letters rather than one ink, in every
-   style but Marker, where it is the highlighter instead. It repeats every few
-   words, so long and short names share one rhythm down a column. Terminal
-   lays it under its cursor below. */
-:root[data-0xtagger-paint]:not([data-0xtagger-style="marker"], [data-0xtagger-style="terminal"]) [data-0xtagger-tag]::before {
-  background-image: var(--0xtagger-tag-paint);
-  background-repeat: repeat-x;
-  background-position: 0 0;
-  background-size: 10em 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-}
-:root[data-0xtagger-paint]:not([data-0xtagger-style="marker"], [data-0xtagger-style="terminal"]) [data-0xtagger-tag]:hover::before {
-  animation: tagger-flow 2s linear infinite;
-}
-@keyframes tagger-flow { to { background-position: -10em 0; } }
-
-/* Underline: a faint line under the name at rest, drawn up firm and full
-   colour under the pointer. */
-:root[data-0xtagger-style="underline"] [data-0xtagger-tag]::before {
-  text-decoration: underline 1px color-mix(in srgb, var(--0xtagger-tag) 40%, transparent);
-  text-underline-offset: .32em;
-}
-:root[data-0xtagger-style="underline"] [data-0xtagger-tag]:hover::before {
-  text-decoration-thickness: 2px;
-  text-decoration-color: var(--0xtagger-tag-hover);
-  text-underline-offset: .18em;
-}
-
-/* Terminal: monospace, and a block cursor that blinks after the name under
-   the pointer. Its cell is kept clear at rest so nothing moves when it
-   appears. The cursor is its own layer, so it shows over Rainbow's letters. */
-:root[data-0xtagger-style="terminal"] {
-  --0xtagger-tag-font: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-:root[data-0xtagger-style="terminal"] [data-0xtagger-tag]::before {
-  padding-inline-end: .8ch;
-  background-image: linear-gradient(var(--0xtagger-tag), var(--0xtagger-tag)), var(--0xtagger-text-paint, none);
-  background-repeat: no-repeat, repeat-x;
-  background-position: right center, 0 0;
-  background-size: 0 0, 10em 100%;
-  -webkit-background-clip: border-box, text;
-  background-clip: border-box, text;
-}
-:root[data-0xtagger-style="terminal"][data-0xtagger-paint] {
-  --0xtagger-text-paint: var(--0xtagger-tag-paint);
-}
-:root[data-0xtagger-style="terminal"][data-0xtagger-paint] [data-0xtagger-tag]::before {
-  -webkit-text-fill-color: transparent;
-}
-:root[data-0xtagger-style="terminal"] [data-0xtagger-tag]:hover::before {
-  background-size: .6ch 1.05em, 10em 100%;
-  animation: tagger-caret 1s steps(1, end) infinite;
-}
-:root[data-0xtagger-style="terminal"][data-0xtagger-paint] [data-0xtagger-tag]:hover::before {
-  animation: tagger-caret 1s steps(1, end) infinite, tagger-flow-behind 2s linear infinite;
-}
-@keyframes tagger-caret { 50% { background-size: 0 0, 10em 100%; } }
-@keyframes tagger-flow-behind { to { background-position: right center, -10em 0; } }
-
-/* Marker: the name in the page's own ink over a highlighter stroke of the
-   colour, which floods the whole name under the pointer. */
-:root[data-0xtagger-style="marker"] [data-0xtagger-tag]::before {
-  color: var(--0xtagger-ink);
-  background: var(--0xtagger-tag-mark) no-repeat left bottom / 100% 45%;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
-}
-:root[data-0xtagger-style="marker"] [data-0xtagger-tag]:hover::before {
-  color: var(--0xtagger-ink);
-  background-size: 100% 100%;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  [data-0xtagger-tag]::before, [data-0xtagger-tag]:hover::before { transition: none; }
-  [data-0xtagger-tag]:hover::before { animation: none !important; }
+  [data-0xtagger-tag]:hover::before { transition: none; }
+}
+@media (forced-colors: active) {
+  [data-0xtagger-tag]::before, [data-0xtagger-short]::after {
+    color: CanvasText;
+    -webkit-text-fill-color: currentColor;
+    text-decoration-color: currentColor;
+  }
+  a[data-0xtagger-tag]::before, a [data-0xtagger-tag]::before { color: LinkText; }
 }

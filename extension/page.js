@@ -4,7 +4,7 @@ import { applyChange, indexBook, parseAddress, query, recordKey, normalizeScope,
 import { createEditor } from './editor.js';
 import { createOverlay } from './overlay.js';
 import { TAG_ICON } from './icons.js';
-import { tagAppearance, normalizeLook } from './look.js';
+import { tagAppearance } from './look.js';
 import { checksumAddress } from './checksum.js';
 
 const ADDRESS = 'data-0xtagger-address';
@@ -15,12 +15,6 @@ const TEXT = 'data-0xtagger-text';
 const ANCHOR = 'data-0xtagger-anchor';
 // The address kept beside a name on the one display a page is about.
 const SHORT = 'data-0xtagger-short';
-// How tags look: set on the page root for the names, and on each glyph's own
-// shadow host, which the palette does not reach past. PAINT marks a colour laid
-// through the letters rather than one ink.
-const STYLE = 'data-0xtagger-style';
-const WEIGHT = 'data-0xtagger-weight';
-const PAINT = 'data-0xtagger-paint';
 const abbreviate = address => `${address.slice(0, 6)}…${address.slice(-4)}`;
 const layoutParent = element => element.assignedSlot?.parentElement || element.parentElement || element.getRootNode().host;
 
@@ -40,7 +34,6 @@ export async function createPageController({
   // references touches nothing a cross-origin parent would withhold.
   const embedded = framed ?? (win.top !== win);
   let state = initialState;
-  let look = normalizeLook(initialLook);
   let book = indexBook(state.records);
   let adapter;
   let observed;
@@ -84,25 +77,17 @@ export async function createPageController({
     if (slot) {
       if (slot.getAttribute(ON) !== mode) slot.setAttribute(ON, mode);
       slot.toggleAttribute('data-dark', target.level < .179);
-      markLook(slot);
     }
-  }
-  function markLook(element) {
-    if (element.getAttribute(STYLE) !== look.style) element.setAttribute(STYLE, look.style);
-    if (element.getAttribute(WEIGHT) !== look.weight) element.setAttribute(WEIGHT, look.weight);
-    element.toggleAttribute(PAINT, look.color === 'rainbow');
   }
   const lookSheet = new win.CSSStyleSheet();
   doc.adoptedStyleSheets.push(lookSheet);
   overlay.shadow.adoptedStyleSheets.push(lookSheet);
   function setLook(next) {
-    look = normalizeLook(next);
-    appearance = tagAppearance(look);
+    appearance = tagAppearance(next);
     lookSheet.replaceSync(appearance.css);
-    markLook(doc.documentElement);
     for (const target of targets.values()) markSurface(target);
   }
-  setLook(look);
+  setLook(initialLook);
   function row(parent) {
     if (!parent) return false;
     const style = win.getComputedStyle(parent);
@@ -191,18 +176,8 @@ export async function createPageController({
     // Keep a suggestion's search field focused until activation. Otherwise its
     // blur handler can hide this button before the browser delivers the click.
     button.onpointerdown = event => { event.preventDefault(); event.stopPropagation(); };
-    button.onanimationend = event => {
-      if (event.animationName === 'tagger-pop') button.classList.remove('is-popping');
-    };
     button.onclick = event => {
       event.preventDefault(); event.stopPropagation();
-      // Restart the small payoff on every activation, including keyboard clicks.
-      // The effect is visual only; opening the editor never waits for it.
-      button.classList.remove('is-popping');
-      if (!win.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        void button.offsetWidth;
-        button.classList.add('is-popping');
-      }
       open(targets.get(target.element), { toggle: true, trusted: event.isTrusted });
     };
     root.append(button);
@@ -786,7 +761,6 @@ export async function createPageController({
     overlay.destroy();
     const index = doc.adoptedStyleSheets.indexOf(lookSheet);
     if (index >= 0) doc.adoptedStyleSheets.splice(index, 1);
-    for (const name of [STYLE, WEIGHT, PAINT]) doc.documentElement.removeAttribute(name);
   }
   dirty.add(doc);
   run();

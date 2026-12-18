@@ -5,6 +5,7 @@ import { normalizeLook } from './look.js';
 
 let sites = {};
 let look = normalizeLook();
+let writingLook = Promise.resolve();
 let editMenuVisible;
 const health = new Map();
 const store = createStore({ storage: chrome.storage.local, notify: broadcast });
@@ -263,13 +264,19 @@ async function handle(message, sender) {
   // How tags look is one choice for every website, told to each enabled page
   // at once so an open tab repaints without a reload.
   if (message.type === 'Look') {
-    look = normalizeLook(message.look);
-    await chrome.storage.local.set({ look });
-    const tabs = await chrome.tabs.query({});
-    for (const tab of tabs) {
-      if (tab.url && /^https?:/.test(tab.url) && sites[new URL(tab.url).origin]) send(tab.id, { type: 'Look', look }, {});
-    }
-    return { look };
+    const choice = normalizeLook(message.look);
+    // Arrowing through a radio group can submit several changes before the
+    // first one reaches storage. Keep both storage and broadcasts in order.
+    writingLook = writingLook.catch(() => {}).then(async () => {
+      await chrome.storage.local.set({ look: choice });
+      look = choice;
+      const tabs = await chrome.tabs.query({});
+      for (const tab of tabs) {
+        if (tab.url && /^https?:/.test(tab.url) && sites[new URL(tab.url).origin]) send(tab.id, { type: 'Look', look }, {});
+      }
+      return { look };
+    });
+    return writingLook;
   }
   if (message.type === 'RenameBook') return store.rename(message.book, message.name);
   if (message.type === 'RemoveBook') return store.remove(message.book);

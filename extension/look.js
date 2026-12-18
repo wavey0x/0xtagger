@@ -1,12 +1,8 @@
 import { DEFAULT_TAG_COLOR, TAG_COLORS, isTagColor, luminance, tagPalette } from './colors.js';
 
-// How tags look on websites, as three separate choices: the style a name is
-// set in, its colour, and how heavily it is set. Any colour goes with any style.
-export const TAG_STYLES = Object.freeze({ plain: 'Plain', underline: 'Underline', terminal: 'Terminal', marker: 'Marker' });
-// L is the original weight; S and M step it back for pages where tags should
-// sit closer to the site's own text.
-export const TAG_WEIGHTS = Object.freeze({ s: 'Thin', m: 'Regular', l: 'Bold' });
-export const DEFAULT_LOOK = Object.freeze({ style: 'plain', color: DEFAULT_TAG_COLOR, weight: 'l' });
+export const TAG_STYLES = Object.freeze({ plain: 'Plain', underline: 'Underline', tint: 'Tint', mono: 'Mono' });
+export const TAG_WEIGHTS = Object.freeze({ s: 'Regular', m: 'Medium', l: 'Bold' });
+export const DEFAULT_LOOK = Object.freeze({ style: 'plain', color: DEFAULT_TAG_COLOR, weight: 'm' });
 
 export function normalizeLook(value) {
   const color = typeof value?.color === 'string' ? value.color.toLowerCase() : '';
@@ -17,27 +13,37 @@ export function normalizeLook(value) {
   };
 }
 
-const variables = set => Object.entries({ tag: set.tag, 'tag-hover': set.tagHover, 'tag-glyph': set.glyph,
-  'tag-glyph-hover': set.glyphHover, 'tag-glow': set.glow, 'tag-mark': set.mark, 'tag-paint': set.paint })
-  .map(([name, value]) => `  --0xtagger-${name}: ${value};`).join('\n');
-
-// One sheet for the page, every open component, and the buttons' own shadows.
-// The site can have several backgrounds in view at once. On a middle grey or
-// a saturated badge where neither chosen shade reads, use high-contrast ink.
-export function tagAppearance(look) {
-  const { light, dark } = tagPalette(normalizeLook(look).color);
-  const inks = set => [set.tag, set.tagHover, set.glyph, set.glyphHover].map(luminance);
-  const minLight = 4.5 * (Math.max(...inks(light)) + .05) - .05;
-  const maxDark = (Math.min(...inks(dark)) + .05) / 4.5 - .05;
-  const solid = ink => ({ tag: ink, tagHover: ink, glyph: ink, glyphHover: ink, glow: 'transparent', mark: 'none', paint: 'none' });
-  const palettes = { light, dark, black: solid('#000000'), white: solid('#ffffff') };
-  const css = Object.entries(palettes).map(([id, set]) => {
+// One sheet for the page, previews, open components and each button's own
+// shadow. Both pointer states move towards higher contrast. Keep extra room
+// for Tint, which puts a little of the text colour behind the name.
+export function tagAppearance(value) {
+  const { style, color, weight } = normalizeLook(value);
+  const { light, dark } = tagPalette(color);
+  const ratio = style === 'tint' ? 5.6 : 4.5;
+  const trailer = { light: '#53525e', dark: '#c5c3d1' };
+  const minLight = ratio * (Math.max(luminance(light.tag), luminance(light.glyph), luminance(trailer.light)) + .05) - .05;
+  const maxDark = (Math.min(luminance(dark.tag), luminance(dark.glyph), luminance(trailer.dark)) + .05) / ratio - .05;
+  const palettes = {
+    light, dark, black: { tag: '#000000', glyph: '#000000' }, white: { tag: '#ffffff', glyph: '#ffffff' },
+  };
+  const css = Object.entries(palettes).map(([id, { tag, glyph }]) => {
     const selector = `[data-0xtagger-on="${id}"]`;
-    const muted = { light: '#555462', dark: '#bec1cc', black: '#000000', white: '#ffffff' };
+    const end = id === 'dark' || id === 'white' ? 'white' : 'black';
+    const tint = style === 'tint' && (id === 'light' || id === 'dark');
     return `${selector}, :host(${selector}) {
-${variables(set)}
-  --0xtagger-trailer: ${muted[id]};
+  --0xtagger-tag: ${tag};
+  --0xtagger-tag-hover: color-mix(in srgb, ${tag} 83%, ${end});
+  --0xtagger-tag-glyph: ${glyph};
+  --0xtagger-tag-glyph-hover: color-mix(in srgb, ${glyph} 78%, ${end});
+  --0xtagger-tag-weight: ${{ s: 480, m: 640, l: 760 }[weight]};
+  --0xtagger-tag-font: ${style === 'mono' ? 'ui-monospace, SFMono-Regular, Menlo, monospace' : 'system-ui, sans-serif'};
+  --0xtagger-underline: ${style === 'underline' ? 'underline' : 'none'};
+  --0xtagger-tint: ${tint ? 'color-mix(in srgb, ' + tag + ' 8%, transparent)' : 'transparent'};
+  --0xtagger-inset-x: ${tint ? '.28em' : '0'};
+  --0xtagger-trailer: ${trailer[id] || tag};
 }`;
   }).join('\n');
+  // On middle greys or saturated backgrounds where neither chosen shade
+  // reads, pick the higher-contrast of black and white.
   return { css, on: level => level >= minLight ? 'light' : level <= maxDark ? 'dark' : level < .179 ? 'white' : 'black' };
 }

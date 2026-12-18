@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>0xtagger</title><link rel="stylesheet" href="colors.css"><link rel="stylesheet" href="ui.css"><link rel="stylesheet" href="popup.css"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>0xtagger</title><link rel="stylesheet" href="colors.css"><link rel="stylesheet" href="ui.css"><link rel="stylesheet" href="page.css"><link rel="stylesheet" href="popup.css"></head>
 <body>
   <main>
     <section id="home" class="panel">
@@ -39,16 +39,29 @@
       </footer>
     </section>
     <section id="look" class="panel" hidden>
-      <header class="view-heading"><button id="look-back" class="quiet back" aria-label="Back from Appearance">Appearance</button><span class="muted">All sites</span></header>
-      <div class="preview"><span class="muted">Wallet</span><span id="look-preview"></span></div>
-      <label>Style<select id="look-style"></select></label>
-      <label>Weight<select id="look-weight"></select></label>
-      <div class="color-heading">Color<span class="muted" id="color-name"></span></div>
-      <div id="look-swatches" class="look-swatches" role="group" aria-label="Tag color"></div>
-      <div class="look-custom">
-        <input id="look-hue" type="range" min="0" max="359" step="1" aria-label="Hue">
-        <input id="look-hex" type="text" maxlength="7" spellcheck="false" autocomplete="off" aria-label="Hex color" placeholder="#rrggbb">
+      <header class="view-heading">
+        <button id="look-back" class="quiet back" aria-label="Back from Appearance">Appearance</button>
+        <button id="look-reset" class="quiet accent">Reset</button>
+      </header>
+      <div id="look-preview" aria-label="Tag preview">
+        <div class="sample" data-0xtagger-on="light"><small>Light</small><span data-0xtagger-tag="Treasury"></span></div>
+        <div class="sample" data-0xtagger-on="dark"><small>Dark</small><span data-0xtagger-tag="Treasury"></span></div>
       </div>
+      <fieldset><legend>Style</legend><div class="segments" id="look-style"></div></fieldset>
+      <fieldset><legend>Weight</legend><div class="segments" id="look-weight"></div></fieldset>
+      <fieldset>
+        <legend>Color<span id="color-name" class="muted"></span></legend>
+        <div id="look-swatches"></div>
+      </fieldset>
+      <details id="custom-color">
+        <summary>Custom color</summary>
+        <div class="look-custom">
+          <input id="look-hue" type="range" min="0" max="359" step="1" aria-label="Hue">
+          <input id="look-hex" type="text" spellcheck="false" autocomplete="off" aria-label="Hex color" placeholder="#rrggbb" aria-describedby="hex-error">
+        </div>
+        <p id="hex-error" role="status" hidden>Enter a hex color like #5b21b6.</p>
+      </details>
+      <p class="muted look-note">Applies to all enabled sites.</p>
     </section>
     <section id="server" class="panel" hidden></section>
     <div id="editor-host" hidden></div>

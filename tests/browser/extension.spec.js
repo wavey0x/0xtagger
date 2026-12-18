@@ -992,6 +992,73 @@ test('an enabled tab that missed registration recovers without blocking popup se
   }
 });
 
+test('appearance changes persist in order without disturbing a component editor or its native wallet', async () => {
+  const profile = await mkdtemp(path.join(tmpdir(), '0xtagger-appearance-'));
+  const context = await localExtension(profile);
+  try {
+    const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
+    const site = context.pages()[0];
+    await site.goto('http://127.0.0.1:8719/tests/fixtures/page.html');
+    await site.evaluate(address => {
+      const host = document.createElement('wallet-card');
+      host.attachShadow({ mode: 'open' }).innerHTML = '<span>' + address + '</span>';
+      document.body.append(host);
+    }, address);
+    const popup = await context.newPage();
+    await site.bringToFront();
+    await popup.goto(new URL('popup.html', worker.url()).href);
+    await popup.locator('#site-toggle').click();
+    await site.getByRole('button', { name: 'Edit wallet tags' }).click();
+    const tag = site.getByRole('textbox', { name: 'Tag 1', exact: true });
+    await tag.fill('Operations');
+    const settings = () => worker.evaluate(async () => (await chrome.storage.local.get('look')).look);
+    const open = () => popup.getByRole('button', { name: 'Appearance' }).click();
+    const radio = name => popup.getByRole('radio', { name, exact: true });
+    await open();
+    // Another choice arrives while storage is still handling the first.
+    await worker.evaluate(() => {
+      const set = chrome.storage.local.set.bind(chrome.storage.local);
+      chrome.storage.local.set = async data => {
+        if (data.look?.style === 'mono') await new Promise(resolve => { globalThis.releaseLook = resolve; });
+        return set(data);
+      };
+    });
+    await radio('Mono').check();
+    await expect.poll(() => worker.evaluate(() => Boolean(globalThis.releaseLook))).toBe(true);
+    await radio('Tint').check();
+    await radio('Bold').check();
+    await radio('Teal').check();
+    await worker.evaluate(() => globalThis.releaseLook());
+    await expect.poll(settings).toEqual({ style: 'tint', weight: 'l', color: '#007f7b' });
+
+    await popup.locator('#custom-color summary').click();
+    const hex = popup.getByLabel('Hex color');
+    await hex.fill('not a color');
+    await hex.press('Enter');
+    await expect(hex).toHaveAttribute('aria-invalid', 'true');
+    expect((await settings()).color).toBe('#007f7b');
+    await hex.fill('#0Ac');
+    await hex.press('Enter');
+    await expect.poll(settings).toEqual({ style: 'tint', weight: 'l', color: '#00aacc' });
+    await popup.reload();
+    await open();
+    await expect(radio('Tint')).toBeChecked();
+    await expect(radio('Bold')).toBeChecked();
+    await expect(hex).toHaveValue('#00aacc');
+    await popup.getByRole('button', { name: 'Reset', exact: true }).click();
+    const { DEFAULT_LOOK } = await import('../../extension/look.js');
+    await expect.poll(settings).toEqual(DEFAULT_LOOK);
+    await expect(tag).toHaveValue('Operations');
+    await tag.press('Enter');
+    const wallet = site.locator('wallet-card [data-0xtagger-address]');
+    await expect(wallet).toHaveText(address);
+    await expect(wallet).toHaveAttribute('data-0xtagger-tag', 'Operations');
+  } finally {
+    await context.close();
+    await rm(profile, { recursive: true, force: true });
+  }
+});
+
 test('popup rejects incomplete appearance settings on open and save without losing access to the book', async () => {
   const profile = await mkdtemp(path.join(tmpdir(), '0xtagger-settings-'));
   const context = await localExtension(profile);
@@ -1012,7 +1079,7 @@ test('popup rejects incomplete appearance settings on open and save without losi
     });
     await popup.goto(new URL('popup.html', worker.url()).href);
     await popup.getByRole('button', { name: 'Appearance' }).click();
-    await popup.getByLabel('Weight').selectOption({ label: 'Thin' });
+    await popup.getByRole('radio', { name: 'Regular' }).check();
     const reload = popup.getByRole('button', { name: 'Reload 0xtagger' });
     await expect(reload).toBeVisible();
     await expect(popup.locator('#message')).toBeEmpty();
@@ -1024,7 +1091,7 @@ test('popup rejects incomplete appearance settings on open and save without losi
     await popup.evaluate(() => sessionStorage.clear());
     await popup.reload();
     await popup.getByRole('button', { name: 'Appearance' }).click();
-    await expect(popup.getByLabel('Weight')).toHaveValue('s');
+    await expect(popup.getByRole('radio', { name: 'Regular' })).toBeChecked();
     await expect(reload).toBeHidden();
   } finally {
     await context.close();
