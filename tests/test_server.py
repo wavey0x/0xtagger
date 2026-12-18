@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
+import re
 from urllib.parse import urljoin
 
 from fastapi.testclient import TestClient
@@ -22,7 +23,8 @@ def test_live_key_lifecycle_and_write_roles(tmp_path, capsys):
         return capsys.readouterr().out.strip()
     reader = manage('create', 'claw', '--role', 'reader')
     writer = manage('create', 'extension', '--role', 'writer')
-    assert reader != writer and len(reader) >= 42
+    assert reader != writer
+    assert all(re.fullmatch(r'[A-Za-z0-9_-]{43}', key) for key in [reader, writer])
     assert manage('list').splitlines() == ['claw\treader', 'extension\twriter']
     assert all(key.encode() not in path.read_bytes() for key in [reader, writer])
     with pytest.raises(SystemExit):

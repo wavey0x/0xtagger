@@ -45,7 +45,7 @@ export function createServerBook({ url, token, fetch: fetcher = globalThis.fetch
     try { body = await response.json(); }
     catch { throw new Error('That server returned an unreadable reply.'); }
     if (!response.ok) {
-      const error = new Error(response.status === 401 ? 'That server rejected the access key.' :
+      const error = new Error(response.status === 401 ? 'This book rejected the access key. Check that it belongs to this server.' :
         typeof body.detail === 'string' ? body.detail : 'That server rejected the request.');
       error.status = response.status;
       if (response.status === 409) {

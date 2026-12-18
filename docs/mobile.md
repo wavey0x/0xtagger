@@ -28,6 +28,8 @@ The app needs the server to open and save. An open book stays searchable through
 
 ## First web sign-in
 
+Save the 43-character book key as the password for the book’s HTTPS address. If you paste it by hand, check for **43 / 43** before tapping **Open book**. A shorter count can mean you copied the account name. Only the server can confirm whether a complete key belongs to this book.
+
 Already use the web book? You’re set. Otherwise, issue a web key once on the server.
 
 ```sh

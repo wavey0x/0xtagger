@@ -57,8 +57,21 @@ install.onclick = async () => {
 const form = $('#unlock');
 const field = form.elements.key;
 const errorText = $('#unlock-error');
+const count = $('#key-count');
+// book_keys.issue encodes 32 bytes as unpadded base64url. Never truncate a
+// longer paste to fit or send unrelated clipboard contents to the server.
+const keyLength = 43;
+function keyProblem(key) {
+  if (/^https?:\/\//i.test(key)) return `That’s a link. Paste just the ${keyLength}-character book key.`;
+  if (key.length !== keyLength) return `Expected ${keyLength} characters, got ${key.length}. Copy the full book key.`;
+  if (!/^[A-Za-z0-9_-]+$/.test(key)) return 'Unexpected characters. Copy the book key again without spaces or quotes.';
+  return '';
+}
 $('#book-host').textContent = location.host;
 field.oninput = () => {
+  const length = field.value.trim().length;
+  count.textContent = length ? `${length} / ${keyLength}` : '';
+  field.removeAttribute('aria-invalid');
   errorText.textContent = '';
 };
 form.addEventListener('submit', async event => {
@@ -66,6 +79,14 @@ form.addEventListener('submit', async event => {
   if (form.elements.open.disabled) return;
   const key = field.value.trim();
   field.value = '';
+  count.textContent = '';
+  const problem = keyProblem(key);
+  if (problem) {
+    errorText.textContent = problem;
+    field.setAttribute('aria-invalid', 'true');
+    field.focus();
+    return;
+  }
   form.elements.open.disabled = true;
   form.elements.open.textContent = 'Opening…';
   errorText.textContent = '';

@@ -18,8 +18,8 @@
     <p id="book-host" class="muted"></p>
     <form id="unlock" method="post" autocomplete="on">
       <input type="text" name="username" autocomplete="username" value="0xtagger" hidden>
-      <label for="book-key">Book key</label>
-      <input id="book-key" name="key" type="password" placeholder="Paste or autofill" autocomplete="current-password" enterkeyhint="go" autocapitalize="off" spellcheck="false" aria-describedby="unlock-error" required>
+      <label for="book-key">Book key <span id="key-count" class="muted" aria-hidden="true"></span></label>
+      <input id="book-key" name="key" type="password" placeholder="Paste or autofill" autocomplete="current-password" enterkeyhint="go" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="unlock-error" required>
       <p id="unlock-error" class="message" role="alert"></p>
       <button name="open" class="primary action" type="submit" disabled>Open book</button>
     </form>

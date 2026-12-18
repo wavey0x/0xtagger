@@ -7,9 +7,11 @@ const address = '0x' + '12'.repeat(20);
 const imported = '0x' + '34'.repeat(20);
 const added = '0x' + '56'.repeat(20);
 const globalAdded = '0x' + '57'.repeat(20);
-const key = { Authorization: 'Bearer test-only-token' };
+const writer = 'test-only_writer'.padEnd(43, 'A');
+const reader = 'test-only_reader'.padEnd(43, 'A');
+const key = { Authorization: `Bearer ${writer}` };
 
-async function unlock(page, token = 'test-only-token') {
+async function unlock(page, token = writer) {
   await page.goto(base + '/');
   await page.getByLabel('Book key').fill(token);
   await page.getByRole('button', { name: 'Open book' }).click();
@@ -87,7 +89,7 @@ test('hosted book: one server, scoped edits, stale writes and file round trip wi
     const download = await downloaded;
     expect(JSON.parse(await readFile(await download.path(), 'utf8')).records).toEqual(records);
     for (const req of requests) {
-      expect(req.url()).not.toContain('test-only-token');
+      expect(req.url()).not.toContain(writer);
       if (!req.url().startsWith(base + '/tags')) expect(req.headers().authorization).toBeUndefined();
     }
     expect(page.url()).toBe(base + '/');
@@ -121,24 +123,27 @@ test('hosted book: cross-origin writes fail and a forged remote identity has no 
 });
 
 test('a reader opens the book, loses the session on reload and cannot unlock with an invalid key', async ({ page }) => {
-  await unlock(page, 'test-only-reader');
+  await unlock(page, reader);
   await expect(page.locator('main')).toBeVisible();
   await expect(page.locator('#import')).toBeHidden();
   await expect(page.locator('#add-address')).toBeHidden();
   await page.reload();
   await expect(page.getByLabel('Book key')).toHaveValue('');
   await expect(page.locator('main')).toBeHidden();
-  await page.getByLabel('Book key').fill('invalid');
+  await page.getByLabel('Book key').fill('invalid'.padEnd(43, 'A'));
+  const refused = page.waitForResponse(base + '/tags');
   await page.getByRole('button', { name: 'Open book' }).click();
+  expect((await refused).status()).toBe(401);
   await expect(page.locator('#unlock-error')).toContainText('rejected the access key');
+  await expect(page.getByLabel('Book key')).toHaveValue('');
   await expect(page.locator('main')).toBeHidden();
   await page.route(base + '/tags', route => route.abort());
-  await page.getByLabel('Book key').fill('test-only-token');
+  await page.getByLabel('Book key').fill(writer);
   await page.getByRole('button', { name: 'Open book' }).click();
   await expect(page.locator('#unlock-error')).toContainText('could not be reached');
   await expect(page.locator('main')).toBeHidden();
   await page.unroute(base + '/tags');
-  await page.getByLabel('Book key').fill('test-only-token');
+  await page.getByLabel('Book key').fill(writer);
   await page.getByRole('button', { name: 'Open book' }).click();
   await expect(page.locator('#add-address')).toBeVisible();
 });
@@ -156,7 +161,7 @@ test('hosted records live in the tab and the previous address-book cache is clea
       request.onerror = () => reject(request.error);
     });
   });
-  await unlock(page, 'test-only-reader');
+  await unlock(page, reader);
   await expect(page.locator('main')).toBeVisible();
   const databases = () => page.evaluate(async () => (await indexedDB.databases()).map(db => db.name));
   await expect.poll(databases).toEqual(['unrelated']);
@@ -367,7 +372,7 @@ test('opening on a phone carries only the HTTPS book path, never a key or search
   });
   await page.goto(link + '?q=private-query#key=ignored');
   await expect(page.getByLabel('Book key')).toHaveValue('');
-  await page.getByLabel('Book key').fill('test-only-reader');
+  await page.getByLabel('Book key').fill(reader);
   await page.getByRole('button', { name: 'Open book' }).click();
   await page.getByRole('button', { name: 'Open on phone' }).click();
   await expect(page.getByRole('dialog')).toContainText(link);
@@ -378,6 +383,39 @@ test('opening on a phone carries only the HTTPS book path, never a key or search
 
 test.describe('phone address book', () => {
   test.use({ viewport: { width: 375, height: 740 }, hasTouch: true, isMobile: true });
+  test('only a complete book key leaves the unlock form', async ({ page }) => {
+    const sent = [];
+    page.on('request', request => {
+      if (request.url().endsWith('/tags') || request.headers().authorization) sent.push(request);
+    });
+    await page.goto(base + '/');
+    const field = page.getByLabel('Book key');
+    const open = page.getByRole('button', { name: 'Open book' });
+    const error = page.locator('#unlock-error');
+    for (const [value, reason] of [
+      ['reader', /6\b/],
+      [writer.slice(1), /42\b/],
+      [writer + 'a', /44\b/],
+      [writer.slice(1) + '!', /characters/],
+      [`https://other.example/book/#key=${writer}`, /link/],
+    ]) {
+      await field.fill(value);
+      await open.click();
+      await expect(error).toContainText(reason);
+      await expect(error).not.toContainText(value);
+      await expect(field).toHaveValue('');
+      await expect(page.locator('main')).toBeHidden();
+    }
+    expect(sent).toHaveLength(0);
+    await field.fill(`  ${reader}  `);
+    await expect(error).toBeEmpty();
+    await field.press('Enter');
+    await expect(page.locator('main')).toBeVisible();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url()).toBe(base + '/tags');
+    expect(sent[0].headers().authorization).toBe(`Bearer ${reader}`);
+  });
+
   test('pasting rejects unrelated clipboard data and saves a new wallet on the chosen network', async ({ page, request }) => {
     const address = '0x' + '5d'.repeat(20);
     await page.addInitScript(address => {
@@ -419,7 +457,7 @@ test.describe('phone address book', () => {
       } });
       Object.defineProperty(navigator, 'share', { value: async data => { window.actions.push({ share: data }); } });
     }, at);
-    await unlock(page, 'test-only-reader');
+    await unlock(page, reader);
     await expect(page.locator('main')).toBeVisible();
     expect(await page.evaluate(() => window.actions)).toEqual([]);
     await page.getByRole('button', { name: 'Paste address' }).tap();

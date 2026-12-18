@@ -347,6 +347,7 @@ body:has(#welcome:not([hidden])) {
 #welcome { width: min(390px, 100% - 32px); padding: 30px; margin-block: 18px; }
 #welcome h1 { margin: 30px 0 4px; font-size: 24px; line-height: 1.2; letter-spacing: -.04em; }
 #book-host { min-height: 1lh; margin: 0 0 26px; overflow-wrap: anywhere; font-size: 13px; }
+#key-count { float: right; font-variant-numeric: tabular-nums; font-weight: 500; }
 #book-key { min-height: 44px; }
 #unlock .primary { width: 100%; min-height: 44px; margin-top: 16px; font-size: 14px; }
 #welcome #install-app { width: 100%; margin-top: 18px; }
