@@ -29,5 +29,26 @@ jobs:
       - run: npx playwright install-deps chromium
       - run: npm run browser:install
       - run: uv run pytest -q
+      - name: Check the oldest supported Python install
+        run: uv run --isolated --locked --python 3.10 pytest -q tests/test_setup.py tests/test_server.py
       - run: npm test
+      - name: Connect to a packaged server and keep a tag across container replacement
+        shell: bash
+        env:
+          COMPOSE_PROJECT_NAME: 0xtagger-test-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          export XDG_CONFIG_HOME="$(mktemp -d)"
+          trap 'docker compose down --volumes' EXIT
+          docker compose up -d --build --wait
+          docker compose exec -T book python - <<'PY'
+          from server import WEB_ASSETS, WEB_ROOT
+          for asset in WEB_ASSETS:
+              assert (WEB_ROOT / asset).is_file(), asset
+          PY
+          docker compose exec -T book 0xtagger keys create cli --role writer --link |
+            uv run --locked 0xtagger connect
+          address=0x00000000000000000000000000000000000000ab
+          uv run --locked 0xtagger add "$address=Treasury"
+          docker compose up -d --force-recreate --wait
+          uv run --locked 0xtagger lookup "$address" | grep -F Treasury
       - run: npm run test:browser

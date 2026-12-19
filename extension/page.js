@@ -1,6 +1,6 @@
 import { adapters } from './adapters.js';
 import { addressAt } from './detect.js';
-import { applyChange, indexBook, parseAddress, query, recordKey, normalizeScope, scanDelay, usableName, UI, UI_ATTRIBUTE, UNSAFE_HOST } from './shared.js';
+import { applyChange, currentSnapshot, rpc, indexBook, parseAddress, query, recordKey, normalizeScope, scanDelay, usableName, UI, UI_ATTRIBUTE, UNSAFE_HOST } from './shared.js';
 import { createEditor } from './editor.js';
 import { createOverlay, isolateControls } from './overlay.js';
 import { TAG_ICON } from './icons.js';
@@ -732,8 +732,7 @@ export async function createPageController({
   const routeCheck = setInterval(() => { if (url().href !== href) schedule(); }, 1000);
 
   function updateState(next) {
-    if (!next || !Number.isSafeInteger(next.stateRevision)) return;
-    if (next.stateRevision < state.stateRevision) return;
+    if (!currentSnapshot(next, state)) return;
     const switched = next.activeBook !== state.activeBook;
     if (switched) hiddenTags.clear();
     state = next;
@@ -795,18 +794,6 @@ export async function createPageController({
 }
 
 export async function startPage() {
-  const rpc = async message => {
-    let response;
-    try { response = await chrome.runtime.sendMessage(message); }
-    catch (error) {
-      if (error?.message === 'Extension context invalidated.') {
-        throw new Error('0xtagger was reloaded. Copy any unsaved edits, then refresh this page.');
-      }
-      throw error;
-    }
-    if (!response?.ok) { const error = new Error(response?.error || 'The extension could not respond. Try reopening this page.'); Object.assign(error, { status: response?.status, current: response?.current }); throw error; }
-    return response.result;
-  };
   const initial = await rpc({ type: 'State' });
   if (!initial.enabled) { globalThis.__oxtaggerStarting = false; return; }
   let controller;

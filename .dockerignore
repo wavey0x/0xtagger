@@ -1,0 +1,22 @@
+# The build needs only the packaged application. Never send a checkout's
+# databases, credentials, virtualenv, browser profiles or git history.
+**
+!LICENSE
+!README.md
+!pyproject.toml
+!uv.lock
+!book_keys.py
+!book_data.py
+!book_backup.py
+!oxtagger_cli.py
+!server.py
+!extension/*.js
+!extension/*.css
+!extension/book.html
+!extension/book.webmanifest
+!extension/stores/*.js
+!extension/icons/*.svg
+!extension/icons/app-*.png
+!extension/icons/touch-*.png
+!extension/vendor/*.js
+!extension/vendor/LICENSE*

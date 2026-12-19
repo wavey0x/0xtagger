@@ -1,195 +1,177 @@
 """An API-key-authenticated SQLite address book."""
 
 import argparse
-from importlib.resources import files
+from contextlib import closing, contextmanager
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
 import secrets
 import sqlite3
+import sys
+from time import time
 from typing import Annotated
-from contextlib import closing
-from book_keys import data_directory, digest, init_keys
+
+from book_data import (ADDRESS, MAX_CHANGES, MAX_TAGS, SCOPE, SOURCE, InvalidBook,
+                       clean_description, clean_tag, distinct, initialize, record)
+from book_keys import DEFAULT_PORT, KEY, LOCAL_URL, LOOPBACK, data_directory, digest
+import oxtagger_ui
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field
 import uvicorn
 
-ADDRESS = re.compile(r"0x[0-9a-f]{40}", re.IGNORECASE)
-NETWORK = re.compile(r"eip155:([1-9][0-9]*)")
-MAX_TAGS = 32
-MAX_TAG_LENGTH = 80
-MAX_DESCRIPTION_LENGTH = 1024
-# Any well-formed kind, as extension/shared.js accepts: a new adapter's source
-# must not need this server redeployed before its names can be saved.
-Source = Annotated[str, Field(max_length=40, pattern=r"^[a-z0-9]+(?:[:-][a-z0-9]+)*$")]
+# FileResponse needs the directory containing the assets, including in editable installs.
+WEB_ROOT = next(Path(path) for path in oxtagger_ui.__path__ if Path(path).is_dir())
 WEB_ASSETS = {
     'book.webmanifest', 'icons/app-192.png', 'icons/app-512.png', 'icons/app-maskable-512.png', 'icons/touch-180.png',
     'book-share.js', 'vendor/qr.js',
     'book-web.js', 'book.js', 'book.css', 'ui.js', 'ui.css', 'motion.css', 'colors.js', 'colors.css',
-    'store.js', 'records.js', 'stores/server.js', 'shared.js', 'networks.js',
+    'store.js', 'stores/server.js', 'shared.js', 'networks.js',
     'editor.js', 'reorder.js', 'editor.css', 'icons.js', 'icons/mark.svg', 'checksum.js', 'vendor/keccak.js', 'vendor/chain-logos.js',
 }
+
+SESSION_SECONDS = 30 * 24 * 60 * 60
+SESSION_HEADER = "X-0xtagger-Session"
+SESSION_COOKIE = "__Secure-0xtagger-"
+
+
+def session_id(request: Request) -> str:
+    # Only the hosted app sends this header. A navigation, form submission
+    # or request carrying just a cookie must never unlock a book.
+    handle = request.headers.get(SESSION_HEADER, "")
+    if (request.headers.get("sec-fetch-site", "same-origin") != "same-origin"
+            or not re.fullmatch(r"[0-9a-f]{32}", handle)):
+        raise HTTPException(401, "Sign in again to open this book.")
+    return handle
+
+
+def session_digest(request: Request, handle: str) -> bytes:
+    secret = request.cookies.get(SESSION_COOKIE + handle, "")
+    if not KEY.fullmatch(secret):
+        raise HTTPException(401, "Sign in again to open this book.")
+    return digest(handle + ":" + secret)
 
 
 def address_key(value: str) -> str:
     if not ADDRESS.fullmatch(value):
-        raise HTTPException(422, "Use a full hexadecimal Ethereum address.")
+        raise ValueError("Use a full hexadecimal Ethereum address.")
     return value.lower()
 
 
-def scope_key(value: str) -> str:
-    if value == "global":
-        return value
-    match = NETWORK.fullmatch(value)
-    if not match or len(match[1]) > 20:
-        raise HTTPException(422, "Use global or eip155 followed by a positive chain ID.")
-    return value
+class Target(BaseModel, extra="forbid"):
+    address: Annotated[str, AfterValidator(address_key)]
+    scope: str = Field(pattern=rf"^({SCOPE.pattern})$")
+    source: Annotated[str, Field(max_length=40, pattern=rf"^{SOURCE.pattern}$")] | None = None
 
 
-def clean_tag(tag: str) -> str:
-    tag = tag.strip()
-    if not tag or len(tag) > MAX_TAG_LENGTH:
-        raise ValueError(f"Tags must contain 1–{MAX_TAG_LENGTH} characters.")
-    if any(ord(character) < 32 or ord(character) == 127 for character in tag):
-        raise ValueError("Tags cannot contain control characters.")
-    return tag
+Tag = Annotated[str, AfterValidator(clean_tag)]
 
 
-def clean_description(text: str) -> str:
-    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
-    # Do not echo a lone surrogate through the framework's UTF-8 error reply.
-    if any(0xD800 <= ord(c) <= 0xDFFF for c in text):
-        raise HTTPException(422, "Descriptions must contain valid Unicode text.")
-    if len(text) > MAX_DESCRIPTION_LENGTH or any(
-        ord(c) < 32 and c not in "\t\n" or ord(c) == 127
-        for c in text
-    ):
-        raise ValueError(f"Descriptions must contain at most {MAX_DESCRIPTION_LENGTH} characters and no control characters except tabs and line breaks.")
-    return text
-
-
-class TagWrite(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    tags: list[str] = Field(max_length=MAX_TAGS)
-    version: str | None = Field(max_length=128)
-    # Omitted leaves the record's description as it is; "" clears it.
-    description: str = ""
-    # Where a record came from, as a kind rather than a host. Set when the
-    # record is created and never rewritten: it describes history, not
-    # permission, and it ranks no name above another.
-    source: Source | None = None
-
-    @field_validator("tags")
-    @classmethod
-    def clean_tags(cls, tags: list[str]) -> list[str]:
-        cleaned = []
-        seen = set()
-        for tag in tags:
-            tag = clean_tag(tag)
-            if tag.casefold() in seen:
-                raise ValueError("Each tag in a list must be distinct.")
-            seen.add(tag.casefold())
-            cleaned.append(tag)
-        return cleaned
-
-    @field_validator("description")
-    @classmethod
-    def clean_description(cls, text: str) -> str:
-        return clean_description(text)
-
-
-class TagChange(TagWrite):
-    address: str
-    scope: str
-    # A name being added rather than replacing one. The version check above
-    # already says nothing stands on this network; this says nothing stands on
-    # every network either. Only the book can answer that without a race,
-    # because only it holds both rows at the same moment.
+class TagChange(Target):
+    tags: Annotated[list[Tag], Field(max_length=MAX_TAGS), AfterValidator(distinct)]
+    version: str | None = Field(min_length=1, max_length=128)
+    # Omitted preserves private notes in a tag-only edit. An empty string clears them.
+    description: Annotated[str, AfterValidator(clean_description)] = ""
     only_if_unnamed: bool = False
 
 
-class BookWrite(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    changes: list[TagChange] = Field(max_length=5000)
+class TagAddition(Target):
+    tags: list[Tag] = Field(min_length=1, max_length=MAX_TAGS)
 
 
-class TagAddition(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    address: str
-    scope: str
-    tags: list[str] = Field(min_length=1, max_length=MAX_TAGS)
-    source: Source | None = None
-
-    @field_validator("tags")
-    @classmethod
-    def clean_tags(cls, tags: list[str]) -> list[str]:
-        # Addition is idempotent: duplicates within the request are no-ops,
-        # just like duplicates already held by the book.
-        return [clean_tag(tag) for tag in tags]
+def unique_targets(items):
+    if len({(item.address, item.scope) for item in items}) != len(items):
+        raise ValueError("Each address and scope may appear once in a batch.")
+    return items
 
 
-class BookAdd(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    additions: list[TagAddition] = Field(max_length=5000)
+class BookWrite(BaseModel, extra="forbid"):
+    changes: Annotated[list[TagChange], Field(max_length=MAX_CHANGES), AfterValidator(unique_targets)]
 
 
-def record(row: sqlite3.Row | None) -> dict | None:
-    if row is None:
+class BookAdd(BaseModel, extra="forbid"):
+    additions: Annotated[list[TagAddition], Field(max_length=MAX_CHANGES), AfterValidator(unique_targets)]
+
+
+def held(db, address, scope):
+    row = db.execute("SELECT * FROM tags WHERE address = ? AND scope = ?", (address, scope)).fetchone()
+    return record(row) if row else None
+
+
+def save(db, item, current, tags):
+    if not tags:
+        db.execute("DELETE FROM tags WHERE address = ? AND scope = ?", (item.address, item.scope))
         return None
-    return {
-        "address": row["address"],
-        "scope": row["scope"],
-        "tags": json.loads(row["tags_json"]),
-        "version": row["version"],
-        **({"source": row["source"]} if row["source"] else {}),
-        **({"description": row["description"]} if row["description"] else {}),
-    }
+    # Provenance belongs to the original creator, even if they supplied none.
+    source = current.get("source") if current else item.source
+    description = item.description if "description" in item.model_fields_set else (current or {}).get("description")
+    version = secrets.token_hex(16)
+    db.execute(
+        "INSERT INTO tags (address, scope, tags_json, version, source, description) VALUES (?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(address, scope) DO UPDATE SET "
+        "tags_json=excluded.tags_json, version=excluded.version, description=excluded.description",
+        (item.address, item.scope, json.dumps(tags, ensure_ascii=False), version, source, description or None),
+    )
+    return {"address": item.address, "scope": item.scope, "tags": tags, "version": version,
+            **({"source": source} if source else {}),
+            **({"description": description} if description else {})}
+
+
+def mark_of(db, changed=False):
+    # A fresh identity for every changed snapshot, including after a restore.
+    if changed:
+        identity = secrets.token_hex(16)
+        db.execute("UPDATE book SET id = ?", (identity,))
+    else:
+        identity = db.execute("SELECT id FROM book").fetchone()[0]
+    return f'"{identity}"'
 
 
 def create_app(database: str | Path) -> FastAPI:
     database = Path(database)
-    database.parent.mkdir(parents=True, exist_ok=True)
+    initialize(database)
 
-    def connect() -> sqlite3.Connection:
-        connection = sqlite3.connect(database, timeout=5)
-        connection.row_factory = sqlite3.Row
-        return connection
-
-    with closing(connect()) as connection, connection:
-        connection.execute("BEGIN IMMEDIATE")
-        init_keys(connection)
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS tags (
-                address TEXT NOT NULL,
-                scope TEXT NOT NULL,
-                tags_json TEXT NOT NULL,
-                version TEXT NOT NULL,
-                source TEXT,
-                description TEXT,
-                PRIMARY KEY (address, scope)
-            )
-        """)
-        connection.execute("CREATE TABLE IF NOT EXISTS book (revision INTEGER NOT NULL, id TEXT NOT NULL)")
-        tag_columns = {row["name"] for row in connection.execute("PRAGMA table_info(tags)")}
-        book_columns = {row["name"] for row in connection.execute("PRAGMA table_info(book)")}
-        if not {"source", "description"} <= tag_columns or not {"id", "revision"} <= book_columns:
-            raise RuntimeError(f"{database} was written by an older 0xtagger with an unsupported schema.")
-        connection.execute("INSERT INTO book (revision, id) SELECT 0, ? WHERE NOT EXISTS (SELECT 1 FROM book)",
-                           (secrets.token_hex(16),))
-    if os.name != "nt":
-        database.chmod(0o600)
+    @contextmanager
+    def transaction(*, write=False):
+        try:
+            with closing(sqlite3.connect(database)) as db, db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                yield db
+        except sqlite3.OperationalError as error:
+            if "locked" in str(error).lower():
+                raise HTTPException(503, "The book is busy. Refresh and try again.") from error
+            raise
 
     bearer = HTTPBearer(auto_error=False)
 
-    def key_role(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> str:
-        if credentials:
-            with closing(connect()) as connection:
+    # Sessions are disposable. Look up the original key on *every* request
+    # so revocation and role changes apply without restarting the server.
+    with transaction(write=True) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS web_sessions (
+            digest BLOB PRIMARY KEY NOT NULL,
+            key_digest BLOB NOT NULL,
+            expires_at INTEGER NOT NULL
+        )""")
+
+    def key_role(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> str:
+        if credentials and KEY.fullmatch(credentials.credentials):
+            with transaction() as connection:
                 row = connection.execute("SELECT role FROM api_keys WHERE digest = ?",
                                          (digest(credentials.credentials),)).fetchone()
+            if row:
+                return row["role"]
+        elif "authorization" not in request.headers and SESSION_HEADER in request.headers:
+            verifier = session_digest(request, session_id(request))
+            with transaction() as connection:
+                row = connection.execute(
+                    "SELECT role FROM web_sessions JOIN api_keys ON key_digest = api_keys.digest "
+                    "WHERE web_sessions.digest = ? AND expires_at > ?", (verifier, int(time()))).fetchone()
             if row:
                 return row["role"]
         raise HTTPException(401, "A valid book key is required.", headers={"WWW-Authenticate": "Bearer"})
@@ -209,231 +191,176 @@ def create_app(database: str | Path) -> FastAPI:
         response.headers["Content-Security-Policy"] = "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         return response
 
-    def mark_of(connection: sqlite3.Connection) -> str:
-        row = connection.execute("SELECT id, revision FROM book").fetchone()
-        return f'"{row["id"]}-{row["revision"]}"'
+    @app.exception_handler(RequestValidationError)
+    async def reject_input(_request, _error):
+        # Invalid input may contain secrets or Unicode that cannot be serialized.
+        return JSONResponse({"detail": "Check the address, network, tags and description."}, status_code=422)
 
-    def bump(connection: sqlite3.Connection) -> str:
-        # A restored book can reach the same revision with different contents.
-        connection.execute("UPDATE book SET revision = revision + 1, id = ?", (secrets.token_hex(16),))
-        return mark_of(connection)
+    @app.exception_handler(InvalidBook)
+    async def reject_book(_request, error):
+        return JSONResponse({"detail": str(error)}, status_code=500)
+
+    @app.post("/tags/session")
+    def remember(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
+        if (not credentials or not KEY.fullmatch(credentials.credentials)
+                or request.headers.get(SESSION_HEADER) != "create"
+                or request.headers.get("sec-fetch-site", "same-origin") != "same-origin"):
+            raise HTTPException(401, "A valid book key is required.")
+        handle = secrets.token_hex(16)
+        secret = secrets.token_urlsafe(32)
+        now = int(time())
+        with transaction(write=True) as db:
+            db.execute("DELETE FROM web_sessions WHERE expires_at <= ? OR key_digest NOT IN (SELECT digest FROM api_keys)", (now,))
+            created = db.execute(
+                "INSERT INTO web_sessions SELECT ?, digest, ? FROM api_keys WHERE digest = ?",
+                (digest(handle + ":" + secret), now + SESSION_SECONDS, digest(credentials.credentials)))
+            if not created.rowcount:
+                raise HTTPException(401, "A valid book key is required.")
+        response = JSONResponse({"handle": handle})
+        # Omit Path so the browser scopes this to <proxy prefix>/tags, even
+        # when the proxy strips its prefix. Each device login gets its own cookie.
+        response.set_cookie(SESSION_COOKIE + handle, secret, path=None, max_age=SESSION_SECONDS,
+                            secure=True, httponly=True, samesite="strict")
+        return response
+
+    @app.delete("/tags/session")
+    def forget(request: Request):
+        handle = session_id(request)
+        verifier = session_digest(request, handle)
+        with transaction(write=True) as db:
+            db.execute("DELETE FROM web_sessions WHERE digest = ?", (verifier,))
+        response = Response(status_code=204)
+        response.set_cookie(SESSION_COOKIE + handle, "", path=None, max_age=0,
+                            secure=True, httponly=True, samesite="strict")
+        return response
 
     @app.get("/tags")
     def read_book(request: Request, role: str = Depends(key_role)):
-        with closing(connect()) as connection:
-            connection.execute("BEGIN")  # Read the mark and its records from the same snapshot.
-            mark = mark_of(connection)
-            # A book that has not changed is not sent again. This is the usual
-            # answer, so it is the one worth making cheap.
-            if request.headers.get("if-none-match") == mark:
-                return Response(status_code=304, headers={"ETag": mark, "X-0xtagger-Role": role})
-            rows = connection.execute("SELECT * FROM tags ORDER BY scope, address").fetchall()
-        return JSONResponse({"records": [record(row) for row in rows]}, headers={"ETag": mark, "X-0xtagger-Role": role})
+        with transaction() as db:
+            headers = {"ETag": mark_of(db), "X-0xtagger-Role": role}
+            if request.headers.get("if-none-match") == headers["ETag"]:
+                return Response(status_code=304, headers=headers)
+            records = [record(row) for row in db.execute("SELECT * FROM tags ORDER BY scope, address")]
+        return JSONResponse({"records": records}, headers=headers)
 
-    def apply(connection: sqlite3.Connection, address: str, scope: str,
-              tags: list[str], source_on_create: str | None, description: str | None = None) -> dict | None:
-        """Write one record inside a transaction the caller owns.
-
-        It takes the tags themselves rather than a request model, because an
-        addition's list is partly the book's own: rebuilding a validated model
-        from stored tags would re-judge them by today's rules, and a record
-        written under older ones would raise here instead of being appended to.
-        Safety on this path comes from the caller's BEGIN IMMEDIATE, not from
-        a version carried in a model, so none is passed.
-        """
-        if not tags:
-            connection.execute("DELETE FROM tags WHERE address = ? AND scope = ?", (address, scope))
-            return None
-        # A record's origin is settled when it is created. An existing record
-        # without a source stays without one, including on later edits.
-        current = held(connection, address, scope)
-        source = current["source"] if current is not None else source_on_create
-        # None means this write did not touch the description. An empty string
-        # explicitly clears it, including when a tag-only editor never saw it.
-        if description is None:
-            description = current["description"] if current is not None else None
-        saved = {
-            "address": address, "scope": scope,
-            "tags": tags, "version": secrets.token_hex(16),
-            **({"source": source} if source else {}),
-            **({"description": description} if description else {}),
-        }
-        connection.execute(
-            "INSERT INTO tags (address, scope, tags_json, version, source, description) VALUES (?, ?, ?, ?, ?, ?) "
-            # `source` above is the source from creation, even when it is NULL.
-            "ON CONFLICT(address, scope) DO UPDATE SET "
-            "tags_json=excluded.tags_json, version=excluded.version, source=excluded.source, description=excluded.description",
-            (address, scope, json.dumps(tags, ensure_ascii=False), saved["version"], source, description or None),
-        )
-        return saved
-
-    def held(connection: sqlite3.Connection, address: str, scope: str) -> sqlite3.Row | None:
-        return connection.execute(
-            "SELECT * FROM tags WHERE address = ? AND scope = ?", (address, scope)
-        ).fetchone()
-
-    def unlocked(work):
-        try:
-            return work()
-        except sqlite3.OperationalError as error:
-            if "locked" in str(error).lower():
-                raise HTTPException(503, "The book is busy. Refresh and try again.") from error
-            raise
-
-    @app.put("/tags/{scope}/{address}", dependencies=[Depends(require_writer)])
-    def replace_list(scope: str, address: str, change: TagWrite):
-        address, scope = address_key(address), scope_key(scope)
-
-        def work():
-            with closing(connect()) as connection, connection:
-                connection.execute("BEGIN IMMEDIATE")
-                current = held(connection, address, scope)
-                if change.version != (current["version"] if current else None):
-                    return JSONResponse(status_code=409, content={
-                        "detail": "Saved elsewhere while you were editing.",
-                        "current": record(current),
-                    })
-                saved = apply(connection, address, scope, change.tags, change.source,
-                              change.description if "description" in change.model_fields_set else None)
-                mark = bump(connection)
-            return JSONResponse({"record": saved}, headers={"ETag": mark})
-
-        return unlocked(work)
-
-    # A file carried in is one decision, so it is one transaction: either the
-    # whole batch lands or none of it does, and either way it is one round trip.
     @app.put("/tags", dependencies=[Depends(require_writer)])
     def replace_many(write: BookWrite):
-        changes = [(address_key(change.address), scope_key(change.scope), change) for change in write.changes]
-        seen = set()
-        for address, scope, _ in changes:
-            if (address, scope) in seen:
-                raise HTTPException(422, "Each address and scope may appear once in a batch.")
-            seen.add((address, scope))
-
-        def work():
-            with closing(connect()) as connection, connection:
-                connection.execute("BEGIN IMMEDIATE")
-                conflicts = []
-                for address, scope, change in changes:
-                    current = held(connection, address, scope)
-                    if change.version != (current["version"] if current else None):
-                        conflicts.append({"address": address, "scope": scope, "current": record(current)})
-                        continue
-                    if change.only_if_unnamed and scope != "global":
-                        covering = held(connection, address, "global")
-                        if covering is not None:
-                            conflicts.append({"address": address, "scope": scope, "current": record(covering)})
-                if conflicts:
-                    return JSONResponse(status_code=409, content={
-                        "detail": "Saved elsewhere while this file was being added.",
-                        "conflicts": conflicts,
-                    })
-                saved = [apply(connection, address, scope, change.tags, change.source,
-                               change.description if "description" in change.model_fields_set else None)
-                         for address, scope, change in changes]
-                # A batch carrying nothing changes nothing, including the
-                # number that tells every reader the book moved.
-                mark = bump(connection) if changes else mark_of(connection)
-            return JSONResponse({"records": saved}, headers={"ETag": mark})
-
-        return unlocked(work)
+        # Check the whole batch against the same snapshot, including global
+        # names that might have arrived while the user reviewed an import.
+        with transaction(write=True) as db:
+            conflicts, staged = [], []
+            for item in write.changes:
+                current = held(db, item.address, item.scope)
+                if item.only_if_unnamed and current is None and item.scope != "global":
+                    current = held(db, item.address, "global")
+                if item.version != (current and current["version"]) or (item.only_if_unnamed and current):
+                    conflicts.append({"address": item.address, "scope": item.scope, "current": current})
+                staged.append((item, current))
+            if conflicts:
+                return JSONResponse({"detail": "Saved elsewhere while you were editing.",
+                                     "conflicts": conflicts}, status_code=409)
+            saved = [save(db, item, current, item.tags) for item, current in staged]
+            mark = mark_of(db, changed=bool(saved))
+        return JSONResponse({"records": saved}, headers={"ETag": mark})
 
     @app.post("/tags", dependencies=[Depends(require_writer)])
     def add_many(write: BookAdd):
-        """Add labels without replacing any already held at the same scope."""
-        additions = [(address_key(item.address), scope_key(item.scope), item)
-                     for item in write.additions]
-        keys = [(address, scope) for address, scope, _ in additions]
-        if len(keys) != len(set(keys)):
-            raise HTTPException(422, "Each address and scope may appear once in a batch.")
+        """Append new tags in order, preserving existing names and metadata."""
+        with transaction(write=True) as db:
+            staged, at_capacity = [], []
+            for item in write.additions:
+                current = held(db, item.address, item.scope)
+                tags = current["tags"] if current else []
+                seen = {tag.casefold() for tag in tags}
+                added, present = [], []
+                for tag in item.tags:
+                    key = tag.casefold()
+                    (present if key in seen else added).append(tag)
+                    seen.add(key)
+                if len(tags) + len(added) > MAX_TAGS:
+                    at_capacity.append({"address": item.address, "scope": item.scope,
+                                        "limit": MAX_TAGS, "available": MAX_TAGS - len(tags),
+                                        "requested_new": len(added), "not_added_tags": added,
+                                        "already_present_tags": present})
+                staged.append((item, current, tags, added, present))
+            if at_capacity:
+                return JSONResponse({"code": "tag_limit", "detail": "Some records cannot hold every added tag.",
+                                     "at_capacity": at_capacity}, status_code=409)
+            results = []
+            changed = False
+            for item, current, tags, added, present in staged:
+                saved = save(db, item, current, tags + added) if added else current
+                changed = changed or bool(added)
+                results.append({"address": item.address, "scope": item.scope,
+                                "created": current is None, "added_tags": added,
+                                "already_present_tags": present, "record": saved})
+            mark = mark_of(db, changed=changed)
+        return JSONResponse({"results": results}, headers={"ETag": mark})
 
-        def work():
-            with closing(connect()) as connection, connection:
-                connection.execute("BEGIN IMMEDIATE")
-                staged = []
-                at_capacity = []
-                for address, scope, item in additions:
-                    current = held(connection, address, scope)
-                    tags = json.loads(current["tags_json"]) if current is not None else []
-                    seen = {tag.casefold() for tag in tags}
-                    added, already_present = [], []
-                    for tag in item.tags:
-                        if tag.casefold() in seen:
-                            already_present.append(tag)
-                        else:
-                            added.append(tag)
-                            seen.add(tag.casefold())
-                    if len(tags) + len(added) > MAX_TAGS:
-                        at_capacity.append({"address": address, "scope": scope,
-                                            "limit": MAX_TAGS, "available": MAX_TAGS - len(tags),
-                                            "requested_new": len(added),
-                                            "not_added_tags": added,
-                                            "already_present_tags": already_present})
-                    staged.append((address, scope, item, current, tags, added, already_present))
-                if at_capacity:
-                    return JSONResponse(status_code=409, content={
-                        "code": "tag_limit", "detail": "Some records cannot hold every added tag.",
-                        "at_capacity": at_capacity,
-                    })
-
-                results = []
-                changed = False
-                for address, scope, item, current, tags, added, already_present in staged:
-                    if added:
-                        saved = apply(connection, address, scope, tags + added, item.source)
-                        changed = True
-                    else:
-                        saved = record(current)
-                    results.append({"address": address, "scope": scope,
-                                    "created": current is None, "added_tags": added,
-                                    "already_present_tags": already_present,
-                                    "record": saved})
-                mark = bump(connection) if changed else mark_of(connection)
-            return JSONResponse({"results": results}, headers={"ETag": mark})
-
-        return unlocked(work)
-
-    assets = files('oxtagger_ui')
-
+    @app.head('/')
     @app.get('/')
     def read_ui():
-        html = assets.joinpath('book.html').read_text().replace('book-extension.js', 'book-web.js')
+        html = (WEB_ROOT / 'book.html').read_text(encoding='utf-8').replace('book-extension.js', 'book-web.js')
         # Paint the locked shell before the modules arrive. Only the hosted
         # entry point can enable the form, after checking the secure context.
         html = html.replace('id="welcome" hidden', 'id="welcome"')
         # The server can be mounted below a private proxy prefix. Relative
         # links and the manifest's start_url keep that prefix on installation.
-        return HTMLResponse(html.replace('<!-- hosted app -->', '''
+        html = html.replace('<!-- hosted app -->', '''
+  <meta name="0xtagger-ui" content="__UI_DIGEST__">
   <link rel="manifest" href="book.webmanifest">
   <link rel="modulepreload" href="book.js">
   <link rel="modulepreload" href="store.js">
   <link rel="apple-touch-icon" href="icons/touch-180.png">
   <meta name="apple-mobile-web-app-title" content="0xtagger">
   <meta name="theme-color" content="#f6f6f9" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#111115" media="(prefers-color-scheme: dark)">'''))
+  <meta name="theme-color" content="#111115" media="(prefers-color-scheme: dark)">''')
+        # WebKit can reuse an imported module across an in-app reload.
+        # A shared directory changes every relative import and CSS URL
+        # together, while the install, manifest and API URLs stay put.
+        html = re.sub(r'((?:src|href)=")([^"]+\.(?:js|css))"', r'\1ui/__UI_DIGEST__/\2"', html)
+        # A running Home Screen app can check its UI with HEAD, without
+        # reading the book. Include nested imports and CSS-only changes.
+        fingerprint = sha256(html.encode())
+        for name in sorted(WEB_ASSETS):
+            fingerprint.update(name.encode() + b'\0')
+            fingerprint.update(sha256((WEB_ROOT / name).read_bytes()).digest())
+        tag = fingerprint.hexdigest()
+        return HTMLResponse(html.replace('__UI_DIGEST__', tag), headers={'ETag': f'"{tag}"'})
 
     # Only the sign-in shell and its explicit static dependencies are public.
     @app.get('/{asset:path}')
     def read_asset(asset: str):
+        asset = re.sub(r'^ui/[0-9a-f]{64}/', '', asset)
         if asset not in WEB_ASSETS:
             raise HTTPException(404)
         media = 'application/manifest+json' if asset == 'book.webmanifest' else None
-        return FileResponse(str(assets.joinpath(asset)), media_type=media)
+        return FileResponse(WEB_ROOT / asset, media_type=media)
 
     return app
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8712)
-    parser.add_argument("--data-dir", type=Path, default=data_directory())
-    args = parser.parse_args()
-    args.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    app = create_app(args.data_dir / "tags.sqlite3")
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(prog="0xtagger serve", description=__doc__,
+                                     epilog="Run '0xtagger keys create --help' to connect a client.")
+    parser.add_argument("--host", default="127.0.0.1", help="listen address (default: this computer only)")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="listen port (default: %(default)s)")
+    parser.add_argument("--data-dir", type=Path, default=data_directory(), help="directory containing tags.sqlite3")
+    args = parser.parse_args(argv)
+    database = args.data_dir / "tags.sqlite3"
+    app = create_app(database)
+    if sys.stderr.isatty() and args.host in LOOPBACK and args.port:
+        host = "[::1]" if args.host == "::1" else args.host
+        url = f"http://{host}:{args.port}"
+        print(f"\n0xtagger  {url}/\nBook      {database}", file=sys.stderr)
+        with closing(sqlite3.connect(database)) as connection:
+            if not connection.execute("SELECT 1 FROM api_keys LIMIT 1").fetchone():
+                import shlex
+                command = "uv run 0xtagger" if os.environ.get("UV_RUN_RECURSION_DEPTH") else "0xtagger"
+                custom = os.environ.get("OXTAGGER_DATA_DIR") or args.data_dir != data_directory()
+                directory = f" --data-dir {shlex.quote(str(args.data_dir))}" if custom else ""
+                target = "" if url == LOCAL_URL else f" {url}"
+                print(f"\nIn another terminal, create a private key for your client.\n"
+                      f"  Extension   {command} keys{directory} create laptop --role writer --link{target}\n"
+                      f"  Web book    {command} keys{directory} create web --role writer\n", file=sys.stderr)
     uvicorn.run(app, host=args.host, port=args.port, access_log=False, proxy_headers=False)
-
-
-if __name__ == "__main__":
-    main()

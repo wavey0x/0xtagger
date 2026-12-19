@@ -1,5 +1,5 @@
-import { $, emptyState, currentSnapshot, syncText, bookPicker, connectForm, dismissDialog, tooltips, networkPicker, resultHints, resultKeys, shortAddress } from './ui.js';
-import { parseAddress, recordKey, readBookFile, reviewImport, sourceName, searchEntries, filterEntries, matchName } from './shared.js';
+import { $, emptyState, syncText, bookPicker, connectForm, dismissDialog, tooltips, networkPicker, resultHints, resultKeys, shortAddress } from './ui.js';
+import { currentSnapshot, parseAddress, recordKey, readBookFile, writeBookFile, reviewImport, sourceName, searchEntries, filterEntries, matchName } from './shared.js';
 import { compareScopes, scopeName } from './networks.js';
 import { addressIdentity, checksumAddress } from './checksum.js';
 import { createEditor, editorStyles } from './editor.js';
@@ -15,16 +15,20 @@ if (touch.matches && viewport) {
     const style = document.documentElement.style;
     const zoomed = viewport.scale !== 1;
     style.setProperty('--viewport-top', (zoomed ? 0 : viewport.offsetTop) + 'px');
-    style.setProperty('--viewport-bottom', (zoomed ? 0 : Math.max(0, innerHeight - viewport.height - viewport.offsetTop)) + 'px');
+    // iOS can change innerHeight while panning to a focused field. Let
+    // CSS measure the covered part against the dialog's own 100dvh.
+    style.setProperty('--viewport-end', zoomed ? '100dvh' : (viewport.offsetTop + viewport.height) + 'px');
   };
   viewport.addEventListener('resize', fit);
   viewport.addEventListener('scroll', fit);
   fit();
 }
 
-export async function startBook({ rpc, watchBook, watchPending = () => {}, watchSearch = () => {}, manageBooks = false }) {
+export async function startBook({ rpc, watchBook, watchPending = () => {}, watchOpen = () => {}, manageBooks = false }) {
 let state = emptyState;
 let busy = false;
+let reading = 0;
+let choosingFile = false;
 let editor;
 let entries = [];
 let visibleRows = [];
@@ -61,7 +65,9 @@ paste.onclick = async () => {
   const book = state.activeBook;
   const query = searchField.value;
   let text;
+  reading++;
   try { text = await navigator.clipboard.readText(); } catch {}
+  finally { reading--; }
   if (book !== state.activeBook || query !== searchField.value || editor || pending || $('dialog[open]')) return;
   const address = parseAddress(text?.trim());
   if (address) {
@@ -93,13 +99,22 @@ const ready = Promise.all([editorStyles(shadow), rpc({ type: 'State' })]);
 const theme = matchMedia('(prefers-color-scheme: dark)');
 const applyTheme = () => $('#editor-host').toggleAttribute('data-dark', theme.matches);
 theme.addEventListener('change', applyTheme); applyTheme();
-const setup = manageBooks && connectForm({ container: $('#server'), state: () => state, created: render,
-  busy: value => { busy = value; render(); }, error: tell,
-});
-const picker = manageBooks ? bookPicker({ connect: () => setup.open(), remove: askRemove, tell }) : () => {};
+const setup = manageBooks && connectForm({ busy: value => { busy = value; render(); }, error: tell });
+function connect() {
+  if (!setup || busy || $('#server').open) return;
+  if (editor || pending || $('dialog[open]')) {
+    tell('Finish editing before connecting a server.');
+    return;
+  }
+  tell('');
+  setup.open();
+}
+$('#connect-empty').onclick = connect;
+const picker = manageBooks ? bookPicker({ connect, remove: askRemove, tell }) : () => {};
 $('#location').closest('.connection-line').hidden = !manageBooks;
 function render(next = state) {
   if (!currentSnapshot(next, state)) return;
+  if (state.error && !next.error && $('#message').textContent === state.error) tell('');
   const switched = next.activeBook !== state.activeBook;
   const updated = switched || next.records !== state.records || next.readOnly !== state.readOnly;
   if (switched) { searchField.value = ''; clearFilters(); quickNetwork.reset(); limit = SHOWN; tell(''); }
@@ -195,12 +210,15 @@ function networkLabel(scope) {
   tag.append(scopeName(scope));
   return tag;
 }
-async function edit(address, scope = 'global', trigger, focusTag) {
+async function edit(address, scope, trigger, focusTag) {
   if (state.readOnly) return;
   if (editor && !(await editor.leave())) return;
   if (editor) return;
   const book = state.activeBook;
   const index = visibleRows.indexOf(trigger?.closest('tr'));
+  // A dialog restores its opener on close. Restoring a phone's text
+  // field can bring the keyboard back over the result just saved.
+  if (touch.matches && document.activeElement.matches('input,textarea')) document.activeElement.blur();
   shadow.host.classList.add('editing');
   editor = createEditor(shadow, { address, scope, state, focusTag, modal: true, descriptions: true,
     save: async draft => {
@@ -219,13 +237,14 @@ async function edit(address, scope = 'global', trigger, focusTag) {
       let back;
       if (book === state.activeBook && !state.readOnly) {
         if (!trigger) back = $('#add-address');
-        else if (trigger === searchField) back = searchField;
+        else if (trigger === searchField) back = touch.matches
+          ? $('#results .record') || $('#quick-add:not([hidden]) button') : searchField;
         else {
           const row = visibleRows.find(item => item.dataset.key === recordKey(address, scope));
           back = (row || visibleRows[Math.min(index, visibleRows.length - 1)])?.querySelector('.record');
         }
       }
-      (back || $('#search')).focus();
+      (back || (touch.matches ? $('#refresh') : searchField)).focus();
     },
   });
 }
@@ -399,6 +418,7 @@ function search(typing = false) {
   showResults(matches, typing);
   const active = Boolean(query || filtered);
   $('#filter span').textContent = filtered ? `Filter · ${filtered}` : 'Filter';
+  $('#filter').dataset.count = filtered;
   $('#filter').setAttribute('aria-label', filtered ? `Filter addresses, ${filtered} active` : 'Filter addresses');
   $('#filter').classList.toggle('active', Boolean(filtered));
   $('#reset-filters').disabled = !filtered;
@@ -423,6 +443,8 @@ function search(typing = false) {
     $('#empty p').textContent = active ? 'No matches' : 'No addresses yet';
   }
   $('#empty-hint').hidden = state.readOnly || active;
+  const first = manageBooks && state.bookKind === 'device' && state.books.length === 1 && !state.records.length;
+  $('#connect-empty').hidden = !first || active;
   $('#clear-search').hidden = !active || Boolean(newAddress);
   // A book that opens with nothing in it, beside the one left behind holding
   // something, offers to carry those names over — here, where the emptiness
@@ -508,7 +530,9 @@ function newSearch() {
   search(true);
 }
 $('#search').oninput = newSearch;
-watchSearch(query => {
+watchOpen(({ query, connect: requested }) => {
+  if (requested) return connect();
+  if (typeof query !== 'string') return;
   clearFilters();
   $('#search').value = query;
   newSearch();
@@ -567,17 +591,20 @@ $('#confirm-remove').onclick = async () => {
 };
 const addDialog = $('#add-dialog');
 const closeAdd = () => {
+  const top = addingTo?.top;
   addingTo = null;
   addDialog.close(); $('#manual-form').reset(); manualNetwork.reset();
   $('#manual-form [type="submit"]').disabled = false;
   $('#manual-form [aria-invalid]')?.removeAttribute('aria-invalid');
   $('#address-error').textContent = '';
   (state.readOnly ? $('#search') : $('#add-address')).focus({ preventScroll: true });
+  // iOS can pan the list behind the modal to reveal its first field.
+  if (touch.matches && viewport?.scale === 1 && top != null) window.scrollTo({ top, behavior: 'instant' });
 };
 dismissDialog(addDialog, closeAdd);
 $('#close-add').onclick = closeAdd; $('#cancel-add').onclick = closeAdd;
 $('#add-address').onclick = () => {
-  addingTo = { id: state.activeBook, name: state.bookName };
+  addingTo = { id: state.activeBook, name: state.bookName, top: scrollY - (viewport?.offsetTop || 0) };
   const pasted = parseAddress(searchField.value.trim());
   if (pasted) $('#manual-address').value = checksumAddress(pasted);
   addDialog.showModal();
@@ -619,7 +646,7 @@ $('#refresh').onclick = async () => {
   try {
     const result = await rpc({ type: 'Refresh' });
     render({ ...state, syncedAt: result?.syncedAt ?? state.syncedAt });
-    tell('');
+    tell(state.error);
   } catch (error) { tell(error); }
   finally { $('#refresh').removeAttribute('aria-busy'); render(); }
 };
@@ -633,6 +660,7 @@ async function openFile(file) {
   if (busy) { tell('Finishing the import you confirmed. Try that file again in a moment.'); return; }
   if (pending) { tell('Finish reviewing these names before opening another file.'); return; }
   const book = state.activeBook;
+  reading++;
   try {
     const text = await file.text();
     if (book !== state.activeBook || state.readOnly) return tell('The address book changed. Open the file again to review it.');
@@ -641,10 +669,12 @@ async function openFile(file) {
     review(records, { unnamed, what: file.name });
   } catch (error) {
     tell(error instanceof SyntaxError ? 'That file is not a 0xtagger export or a Safe address book.' : error);
-  }
+  } finally { reading--; }
 }
-$('#import').onclick = () => { closeOptions(); $('#import-file').click(); };
+$('#import').onclick = () => { closeOptions(); choosingFile = true; $('#import-file').click(); };
+$('#import-file').oncancel = () => { choosingFile = false; };
 $('#import-file').onchange = event => {
+  choosingFile = false;
   const [file] = event.target.files;
   event.target.value = '';
   openFile(file);
@@ -675,7 +705,7 @@ addEventListener('drop', event => {
 });
 $('#export').onclick = () => {
   closeOptions();
-  const blob = new Blob([JSON.stringify({ records: state.records }, null, 2) + '\n'], { type: 'application/json' });
+  const blob = new Blob([writeBookFile(state.records)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a'); link.href = url; link.download = '0xtagger-book.json'; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -704,7 +734,7 @@ function review(records, { unnamed = 0, what = '' } = {}) {
   // A file that named a network for nothing lands everywhere, and the network
   // is shown rather than asked about. Offering to change it is only honest
   // where the file itself said nothing either way.
-  const scoped = records.some(item => item?.scope && item.scope !== 'global');
+  const scoped = records.some(item => item?.scope !== 'global');
   // The book these names were read against. Confirming sends it back, so a
   // switch between reading the screen and pressing the button is refused
   // rather than quietly redirected.
@@ -897,5 +927,13 @@ finally {
   }
   $('.book').hidden = false;
   if (pending || !touch.matches) (pending ? $('#review h2') : $('#search')).focus({ preventScroll: true });
+  if (manageBooks && location.hash === '#connect') {
+    history.replaceState(null, '', location.pathname);
+    connect();
+  }
 }
+// The hosted app asks at the instant it would reload. Keep drafts, file
+// review, active lookups and the last good snapshot during outages intact.
+return () => !editor && !busy && !pending && !choosingFile && !reading && !carried &&
+  !state.error && !searchField.value && !networkFilter.value && !sourceFilter.value;
 }

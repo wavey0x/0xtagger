@@ -28,9 +28,9 @@ const ACKNOWLEDGE_MS = 280;
 // Every tag is a line of its own with the network it is for. The book keeps one
 // list per network, so a line's network says which list its tag is in, and
 // saving a line rewrites that list (and the one it left, when it moved).
-export function createEditor(container, { address, scope: opened = 'global', state, save, close, onLayout = () => {}, visibility, toggleVisibility, suggestion = null, modal = false, popup = false, newScope = opened, descriptions = false, focusTag }) {
+export function createEditor(container, { address, scope: opened, state, save, close, onLayout = () => {}, visibility, toggleVisibility, suggestion = null, modal = false, popup = false, newScope = opened, descriptions = false, focusTag }) {
   const book = state.activeBook;
-  const bookName = modal || popup || state.books.length > 1 ? state.bookName : '';
+  const bookName = modal || popup || state.multipleBooks ? state.bookName : '';
   const { display: displayAddress, seed } = addressIdentity(address);
   const own = findRecord(state.records, address, opened);
   // What each network's list said when the editor last read it, and the
@@ -43,7 +43,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   const read = from => {
     seen.clear();
     const held = from.records.filter(item => item.address === address).sort((a, b) => compareScopes(a.scope, b.scope, opened));
-    for (const record of held) seen.set(record.scope, { tags: record.tags, version: record.version || null, description: record.description || '' });
+    for (const record of held) seen.set(record.scope, { tags: record.tags, version: record.version, description: record.description || '' });
     description = known(opened).description || '';
     lines = held.flatMap(record => record.tags.map(tag => line(tag, record.scope)));
   };
@@ -153,11 +153,16 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   get('.copy').title = `Copy ${displayAddress}`;
   const menu = get('.networks');
   let menuFor = null;
+  // A modal owns its backdrop. Wait for an actual tap there, so starting
+  // a scroll outside the sheet cannot silently save the current draft.
+  const outsideEvent = modal ? 'click' : 'pointerdown';
   function outside(event) {
     const path = event.composedPath();
     const box = modal && panel.getBoundingClientRect();
+    const inside = path.includes(menu) || path.includes(panel) && (!modal || path[0] !== panel ||
+      event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom);
+    if (modal && menuFor && !inside) { closeMenu(); return; }
     if (menuFor && !path.includes(menu) && !path.includes(menuFor.button)) closeMenu();
-    const inside = path.includes(menu) || path.includes(panel) && (!modal || event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom);
     if (!popup && event.button === 0 && !inside && !path.some(node => node.matches?.('[data-0xtagger-edit]'))) leave(event.isTrusted);
   }
   // Clicking away keeps what was typed: anything waiting is saved, and the
@@ -165,6 +170,9 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   // Escape is the way to leave without saving. A website script cannot save
   // by faking a click, so one leaves an edited draft where it is.
   async function leave(trusted) {
+    // A book dialog keeps the only copy of a draft until the server
+    // confirms it. A second tap must not swallow a failed save.
+    if (modal && phase === 'saving') return false;
     // Removing the entire address also removes its descriptions. Only the
     // explicit Remove action or Enter in a field can confirm that decision.
     if (phase !== 'idle' || !edited() || removingAddress()) { finish(); return true; }
@@ -174,7 +182,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   }
   // Dismiss before the browser focuses the clicked website control. The
   // composed path distinguishes panel content across its shadow boundary.
-  panel.ownerDocument.addEventListener('pointerdown', outside, true);
+  panel.ownerDocument.addEventListener(outsideEvent, outside, true);
   // A click in another frame of the page never reaches this document: an
   // explorer's tables are frames of their own, and the editor can be in one
   // or above one. Focus leaving for that frame is the click away. Focus
@@ -197,7 +205,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     if (!closed) {
       closed = true;
       clearTimeout(confirmation);
-      panel.ownerDocument.removeEventListener('pointerdown', outside, true);
+      panel.ownerDocument.removeEventListener(outsideEvent, outside, true);
       frame.removeEventListener('blur', blurred);
       cancelDrag();
       wraps.disconnect();
@@ -228,7 +236,11 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     get('.close').onclick = finish;
   }
   else get('.close').onclick = event => leave(event.isTrusted);
-  if (modal) panel.addEventListener('cancel', event => { event.preventDefault(); finish(); });
+  if (modal) panel.addEventListener('cancel', event => {
+    event.preventDefault();
+    if (menuFor) closeMenu();
+    else if (phase !== 'saving') finish();
+  });
   if (get('.clear')) get('.clear').onclick = () => {
     if (fresh.tag.trim()) { lines.push(fresh); fresh = blank(); }
     for (const item of lines) item.removed = true;
@@ -247,19 +259,22 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   // Menus on a site use the browser's top layer to escape clipping. A
   // toolbar popup sizes itself from its content, so its list opens in flow.
   if (popup) { menu.removeAttribute('popover'); menu.hidden = true; }
+  const viewport = modal ? frame.visualViewport : null;
   function placeMenu() {
     if (popup || !menuFor) return;
     const at = menuFor.button.getBoundingClientRect();
     const wanted = Math.min(328, menu.scrollHeight + 2);
-    const below = frame.innerHeight - at.bottom - 12;
-    const above = at.top - 12;
+    const first = viewport?.offsetTop || 0;
+    const last = first + (viewport?.height || frame.innerHeight);
+    const below = last - at.bottom - 12;
+    const above = at.top - first - 12;
     const down = below >= wanted || below >= above;
-    const height = Math.min(wanted, Math.max(104, down ? below : above), frame.innerHeight - 16);
+    const height = Math.min(wanted, Math.max(104, down ? below : above), last - first - 16);
     const top = down ? at.bottom + 4 : at.top - height - 4;
     const width = menu.offsetWidth;
     menu.style.maxHeight = `${height}px`;
     menu.style.left = `${Math.max(8, Math.min(at.right - width, frame.innerWidth - width - 8))}px`;
-    menu.style.top = `${Math.max(8, Math.min(top, frame.innerHeight - height - 8))}px`;
+    menu.style.top = `${Math.max(first + 8, Math.min(top, last - height - 8))}px`;
   }
   function focusOption(option) {
     option.focus({ preventScroll: true });
@@ -302,6 +317,9 @@ export function createEditor(container, { address, scope: opened = 'global', sta
       placeMenu();
       frame.addEventListener('resize', placeMenu, { passive: true });
       frame.addEventListener('scroll', placeMenu, { capture: true, passive: true });
+      // On iOS the keyboard can finish closing after the menu opens.
+      viewport?.addEventListener('resize', placeMenu);
+      viewport?.addEventListener('scroll', placeMenu);
       get('.fields').addEventListener('scroll', placeMenu, { passive: true });
     }
     button.setAttribute('aria-expanded', 'true');
@@ -318,6 +336,8 @@ export function createEditor(container, { address, scope: opened = 'global', sta
       menu.hidePopover();
       frame.removeEventListener('resize', placeMenu);
       frame.removeEventListener('scroll', placeMenu, { capture: true });
+      viewport?.removeEventListener('resize', placeMenu);
+      viewport?.removeEventListener('scroll', placeMenu);
       get('.fields').removeEventListener('scroll', placeMenu);
     }
   }
@@ -430,7 +450,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
     });
     get('.add').disabled = busy;
     get('.discard').disabled = phase !== 'idle';
-    get('.close').disabled = popup && phase !== 'idle';
+    get('.close').disabled = (popup && phase !== 'idle') || (modal && phase === 'saving');
     if (get('.clear')) get('.clear').disabled = busy || !lines.some(item => !item.removed);
     updateActions();
   }
@@ -584,7 +604,7 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   function versionOf(scope) {
     const mine = seen.get(scope);
     const held = findRecord(activeState.records, address, scope);
-    if (mine?.ours && held && matchesDraft(held, mine)) return held.version || null;
+    if (mine?.ours && held && matchesDraft(held, mine)) return held.version;
     return mine?.version ?? null;
   }
   // What a successful save leaves: the saved lines are plain again, removed
@@ -694,7 +714,10 @@ export function createEditor(container, { address, scope: opened = 'global', sta
   }
   panel.addEventListener('keydown', event => {
     if (event.isComposing) return;
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(); }
+    if (event.key === 'Escape') {
+      event.preventDefault(); event.stopPropagation();
+      if (!modal || phase !== 'saving') finish();
+    }
     // Enter saves from a tag field. On buttons, keep native activation,
     // especially when the action under the keyboard is Undo.
     if (event.isTrusted && event.key === 'Enter' && event.target.matches('.row textarea')) {
@@ -738,12 +761,12 @@ export function createEditor(container, { address, scope: opened = 'global', sta
       if (next.activeBook !== book) { guard(); return; }
       for (const [scope, mine] of seen) {
         const held = findRecord(next.records, address, scope);
-        if (mine.ours && held && matchesDraft(held, mine)) seen.set(scope, { tags: held.tags, version: held.version || null, description: held.description || '' });
+        if (mine.ours && held && matchesDraft(held, mine)) seen.set(scope, { tags: held.tags, version: held.version, description: held.description || '' });
         else if (mine.ours && !held && !mine.tags.length) seen.delete(scope);
       }
       if (phase === 'idle' && !edited()) {
         const held = next.records.filter(item => item.address === address);
-        const same = held.length === seen.size && held.every(item => sameTags(item.tags, known(item.scope).tags) && (item.version || null) === known(item.scope).version);
+        const same = held.length === seen.size && held.every(item => sameTags(item.tags, known(item.scope).tags) && item.version === known(item.scope).version);
         if (!same) {
           const inputs = [...panel.querySelectorAll('.row textarea')];
           const here = inputs.indexOf(panel.getRootNode().activeElement);

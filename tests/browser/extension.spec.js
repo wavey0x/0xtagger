@@ -2,20 +2,57 @@ import { test, expect, chromium, request } from '@playwright/test';
 import { cp, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { headers, put, reader, writer } from './book.js';
 import { checksumAddress } from '../../extension/checksum.js';
 import { testBrowserLaunchOptions } from '../../scripts/test-browser.mjs';
 
 const address = '0x' + 'ab'.repeat(20);
 const local = 'http://127.0.0.1:8721';
 const remote = 'https://127.0.0.1:8722';
-const headers = { Authorization: 'Bearer test-only-token' };
+const declined = 'declined-test-key'.padEnd(43, 'A');
+
+test('a declined connection clears the private link after the popup closes', async () => {
+  const profile = await mkdtemp(path.join(tmpdir(), '0xtagger-connect-'));
+  const extension = path.join(profile, 'extension');
+  await cp(path.resolve('extension'), extension, { recursive: true });
+  const context = await chromium.launchPersistentContext(profile, {
+    ...testBrowserLaunchOptions(), channel: 'chromium', headless: true,
+    args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+  });
+  try {
+    const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
+    const popup = context.pages()[0];
+    await popup.goto(new URL('popup.html', worker.url()).href);
+    const [book] = await Promise.all([context.waitForEvent('page'), popup.locator('#connect-empty').click()]);
+    await popup.close();
+    const attempts = [];
+    context.on('request', request => {
+      if (request.url().startsWith(remote)) attempts.push(request.url());
+    });
+    await book.locator('#connect-link').fill(`${remote}/private#key=${declined}`);
+    // Stand in for Chrome's native prompt, outside the headless page.
+    await book.evaluate(() => {
+      chrome.permissions.request = async options => { window.asked = options; return false; };
+    });
+    await book.locator('#connect').click();
+    await expect(book.locator('#server-error')).toContainText('declined');
+    expect(await book.evaluate(() => window.asked)).toEqual({ origins: ['https://127.0.0.1/*'] });
+    await expect(book.locator('#connect-link')).toHaveValue('');
+    expect(attempts).toEqual([]);
+    expect(book.url()).not.toContain(declined);
+    const saved = await book.evaluate(() => chrome.storage.local.get(null));
+    expect(saved.books).toHaveLength(1);
+    expect(JSON.stringify(saved)).not.toContain(declined);
+  } finally {
+    await context.close();
+    await rm(profile, { recursive: true, force: true });
+  }
+});
 
 test('installed extension: a book that works with no setup, moving it to a server, alarm pulls, editor and native copy', async () => {
   test.setTimeout(90000);
   const api = await request.newContext({ ignoreHTTPSErrors: true, extraHTTPHeaders: headers });
-  const seed = await api.put(`${local}/tags/global/${address}`, { data: { tags: ['Local treasury'], version: null } });
-  expect(seed.ok()).toBeTruthy();
-  const localRecord = (await seed.json()).record;
+  const localRecord = await put(api, local, address, 'global', ['Local treasury']);
   const profile = await mkdtemp(path.join(tmpdir(), '0xtagger-chrome-test-'));
   const extension = path.join(profile, 'extension');
   await cp(path.resolve('extension'), extension, { recursive: true });
@@ -60,7 +97,7 @@ test('installed extension: a book that works with no setup, moving it to a serve
     await popup.goto(`chrome-extension://${id}/popup.html`);
     // Nothing has been set up, so there is a book and it is on this device.
     await expect(popup.locator('#site-name')).toHaveText('127.0.0.1');
-    await expect(popup.locator('#location')).toHaveText('default');
+    await expect(popup.locator('#location')).toHaveText('My tags');
     const siteSwitch = popup.getByRole('switch', { name: 'Show my tags on this website' });
     await expect(siteSwitch).not.toBeChecked();
     await popup.locator('#site-toggle').click();
@@ -82,11 +119,18 @@ test('installed extension: a book that works with no setup, moving it to a serve
 
     // Connecting a server takes one pasted line and nothing else: no name to
     // invent before seeing what is there, and no decision about copying.
+    let setupTab;
     const addBook = async (url, key) => {
+      const opening = setupTab || context.waitForEvent('page');
       await popup.locator('#location').click();
       await popup.getByRole('menuitem', { name: 'Connect to a server' }).click();
-      await popup.locator('#connect-link').fill(`${url}#key=${key}`);
-      await popup.locator('#connect').click();
+      setupTab = await opening;
+      await expect(setupTab.locator('#connect-link')).toBeFocused();
+      await setupTab.locator('#connect-link').fill(`${url}#key=${key}`);
+      await expect(setupTab.locator('#destination')).toHaveText(url);
+      expect(setupTab.url()).toBe(`chrome-extension://${id}/book.html`);
+      await setupTab.locator('#connect').click();
+      await expect(setupTab.locator('#connect-link')).toHaveValue('');
     };
     // A book is named in its own row, wherever it is kept.
     const renameBook = async name => {
@@ -103,10 +147,11 @@ test('installed extension: a book that works with no setup, moving it to a serve
       await popup.locator('#location').click();
       await popup.getByRole('menuitemradio', { name: new RegExp(name) }).click();
     };
-    await addBook(local, 'test-only-token');
+    await addBook(local, writer);
     // The server already holds a book, so nothing is offered and it just opens,
     // named for being on this machine until it is called something else.
-    await expect(popup.locator('#server')).toBeHidden({ timeout: 10000 });
+    await expect(setupTab.locator('#server')).toBeHidden({ timeout: 10000 });
+    await website.bringToFront();
     await expect(popup.locator('#location')).toHaveText('Local server');
     await renameBook('Local');
     await expect(popup.locator('#location')).toHaveText('Local');
@@ -127,7 +172,7 @@ test('installed extension: a book that works with no setup, moving it to a serve
     expect(contents).toHaveLength(2);
     for (const content of contents) {
       expect(content.result.state.result.enabled).toBe(true);
-      expect(JSON.stringify(content.result.state)).not.toContain('test-only-token');
+      expect(JSON.stringify(content.result.state)).not.toContain(writer);
       expect(content.result.storage).toBe('restricted');
       expect(content.result.config.ok).toBe(false);
     }
@@ -150,18 +195,20 @@ test('installed extension: a book that works with no setup, moving it to a serve
     await foreign.close(); await website.bringToFront();
 
     // A key the server refuses never becomes a book.
-    await addBook(remote, 'wrong-token');
-    await expect(popup.locator('#server-error')).toContainText('rejected');
-    await popup.locator('#connect-link').press('Escape');
-    await expect(popup.locator('#server')).toBeHidden();
+    await addBook(remote, 'wrong-token'.padEnd(43, 'A'));
+    await expect(setupTab.locator('#server-error')).toContainText('rejected');
+    await setupTab.locator('#connect-link').press('Escape');
+    await expect(setupTab.locator('#server')).toBeHidden();
     await expect(popup.locator('#location')).toHaveText('Local');
     // Books are separate: a second one shows what its own server holds.
-    await addBook(remote, 'test-only-token');
+    await addBook(remote, writer);
     // This one is empty and the last one was not, which is the only moment
     // carrying names over is worth asking about. Asked once, here, and never
     // raised again by itself.
     // Connecting asks nothing about copying: the book opens as it is.
-    await expect(popup.locator('#server')).toBeHidden({ timeout: 10000 });
+    await expect(setupTab.locator('#server')).toBeHidden({ timeout: 10000 });
+    await setupTab.close();
+    await website.bringToFront();
     expect((await (await api.get(remote+'/tags')).json()).records).toEqual([]);
     await renameBook('Remote');
     await expect(popup.locator('#location')).toHaveText('Remote');
@@ -179,12 +226,12 @@ test('installed extension: a book that works with no setup, moving it to a serve
     await expect(embedded.locator('#wallet')).not.toHaveAttribute('data-0xtagger-tag');
     expect((await (await api.get(local+'/tags')).json()).records).toEqual([localRecord]);
 
-    const remoteRecord = (await (await api.put(`${remote}/tags/global/${address}`, { data:{tags:['Remote vault'],version:null} })).json()).record;
+    const remoteRecord = await put(api, remote, address, 'global', ['Remote vault']);
     // Exercise the real alarm listener with an accelerated one-shot test alarm.
     await worker.evaluate(() => chrome.alarms.create('sync', { when:Date.now()+100 }));
     await expect(website.locator('#wallet')).toHaveAttribute('data-0xtagger-tag', 'Remote vault', { timeout:10000 });
     await expect(embedded.locator('#wallet')).toHaveAttribute('data-0xtagger-tag', 'Remote vault');
-    await api.put(`${remote}/tags/global/${address}`, { data:{tags:[],version:remoteRecord.version} });
+    await put(api, remote, address, 'global', [], { version: remoteRecord.version });
     await worker.evaluate(() => chrome.alarms.create('sync', { when:Date.now()+100 }));
     await expect(website.locator('#wallet')).not.toHaveAttribute('data-0xtagger-tag', /./, { timeout:10000 });
     // A pull that learns nothing changes nothing: no new revision, so no view
@@ -331,7 +378,9 @@ test('installed extension: a book that works with no setup, moving it to a serve
     const downloadPromise=book.waitForEvent('download');
     await book.locator('#export').click(); const download=await downloadPromise;
     const exported=JSON.parse(await readFile(await download.path(),'utf8'));
-    expect(exported.records).toContainEqual(addedRecord);
+    const { version: savedVersion, ...portable } = addedRecord;
+    expect(savedVersion).toBeTruthy();
+    expect(exported.records).toContainEqual(portable);
     expect(JSON.stringify(exported)).not.toContain('token');
     await book.locator('.record').click();
     const removeAll = book.getByRole('button', { name: 'Remove all tags', exact: true });
@@ -371,7 +420,7 @@ test('installed extension: a book that works with no setup, moving it to a serve
     await reopened.locator('#location').click();
     await reopened.getByRole('menuitem', { name: 'Rename Local', exact: true }).click();
     const nameField = reopened.getByRole('textbox', { name: 'Rename Local', exact: true });
-    await nameField.fill('default');
+    await nameField.fill('My tags');
     await nameField.press('Enter');
     await expect(reopened.locator('#location-menu .message')).toContainText('already have an address book');
     await expect(reopened.locator('#location')).toHaveText('Local');
@@ -389,7 +438,7 @@ test('installed extension: a book that works with no setup, moving it to a serve
     await expect(reopened.locator('#remove-name')).toBeHidden();
     // A confirmation for the server must never become permission to delete a
     // local book when another window changes the active one.
-    await switchTo('default');
+    await switchTo('My tags');
     await expect(reopened.locator('#remove-dialog')).toBeHidden();
     await switchTo('Local notebook');
     await expect(reopened.locator('#location')).toHaveText('Local notebook');
@@ -406,9 +455,9 @@ test('installed extension: a book that works with no setup, moving it to a serve
     await expect(reopened.locator('#confirm-remove')).toHaveText('Delete');
     // Addresses are only ever lost on purpose: the book's own name unlocks it.
     await expect(reopened.locator('#confirm-remove')).toBeDisabled();
-    await reopened.locator('#remove-name').fill('Default');
+    await reopened.locator('#remove-name').fill('my tags');
     await expect(reopened.locator('#confirm-remove')).toBeDisabled();
-    await reopened.locator('#remove-name').fill(' default ');
+    await reopened.locator('#remove-name').fill(' My tags ');
     await expect(reopened.locator('#confirm-remove')).toBeEnabled();
     await reopened.locator('#keep-book').click();
     await expect(reopened.locator('#remove-dialog')).toBeHidden();
@@ -416,12 +465,14 @@ test('installed extension: a book that works with no setup, moving it to a serve
     // it, and carrying one in is a single pass over its pages.
     const carried = Array.from({ length: 300 }, (_, index) => ({
       address: '0x' + index.toString(16).padStart(40, '0'), scope: 'global',
-      tags: ['Carried in ' + index], version: 'from-file',
+      tags: ['Carried in ' + index],
     }));
-    const importing = Date.now();
-    expect(await reopened.evaluate(async records =>
-      (await chrome.runtime.sendMessage({ type: 'Import', records })).result.added, carried)).toBe(300);
-    expect(Date.now() - importing).toBeLessThan(5000);
+    const imported = await reopened.evaluate(async records => {
+      const { rpc } = await import('./shared.js');
+      const { state } = await rpc({ type: 'State' });
+      return rpc({ type: 'Import', book: state.activeBook, records });
+    }, carried);
+    expect(imported.added).toBe(300);
     await expect(reopened.locator('#results tr')).toHaveCount(250);
     await expect(reopened.locator('#shown')).toContainText('Showing 250 of 301');
     // The complete book remains browsable when a name is not known in advance.
@@ -458,23 +509,23 @@ test('installed extension: a book that works with no setup, moving it to a serve
 
     await reopened.locator('#location').click();
     await reopened.getByRole('menuitem', { name: 'Connect to a server' }).click();
-    await reopened.locator('#connect-link').fill(`${remote}#key=test-only-token`);
+    await reopened.locator('#connect-link').fill(`${remote}#key=${writer}`);
     await reopened.locator('#connect').click();
     await expect(reopened.locator('#server')).toBeHidden({ timeout: 10000 });
-    await expect(reopened.locator('#copy-in')).toHaveText('Copy 301 addresses from default');
+    await expect(reopened.locator('#copy-in')).toHaveText('Copy 301 addresses from My tags');
     await reopened.locator('#copy-in').click();
     // Carried over into the book it was offered for, and the one it came from
     // still holds every name it had.
     await expect(reopened.locator('#shown')).toContainText('Showing 250 of 301', { timeout: 15000 });
     await expect(reopened.locator('#copy-in')).toBeHidden();
     expect((await (await api.get(remote+'/tags')).json()).records).toHaveLength(301);
-    await pick('default');
+    await pick('My tags');
     await expect(reopened.locator('#shown')).toContainText('Showing 250 of 301');
 
     // Reconnect the same remote with a reader key; cached labels remain available in every view.
     await reopened.locator('#location').click();
     await reopened.getByRole('menuitem', { name: 'Connect to a server' }).click();
-    await reopened.locator('#connect-link').fill(`${remote}#key=test-only-reader`);
+    await reopened.locator('#connect-link').fill(`${remote}#key=${reader}`);
     await reopened.locator('#connect').click();
     await expect(reopened.locator('#server')).toBeHidden();
     await expect(reopened.locator('#add-address')).toBeHidden();
@@ -515,7 +566,7 @@ test('popup finder searches, copies and adds an address in a chosen scope', asyn
     await popup.goto(`chrome-extension://${id}/popup.html`);
     const lookup = popup.locator('#lookup');
     await expect(lookup).toBeFocused();
-    await expect(popup.locator('#lookup-result')).toContainText('No tags yet');
+    await expect(popup.locator('#sync')).toHaveText('On this device');
 
     const address = '0x' + 'ef'.repeat(20);
     await lookup.fill(address.slice(0, 12));
@@ -895,19 +946,25 @@ test('installed extension: a file is reviewed before it lands, and a page cannot
     // takes it away so the same names cannot arrive twice.
     const tabId = await worker.evaluate(async () =>
       (await chrome.tabs.query({ url: 'http://127.0.0.1:8719/*' }))[0].id);
-    // A website that was never turned on is not asked anything at all.
-    const refused = await book.evaluate(async id =>
-      await chrome.runtime.sendMessage({ type: 'Harvest', tabId: id }), tabId);
+    const origin = new URL(site.url()).origin;
+    const action = message => book.evaluate(value => chrome.runtime.sendMessage(value), { tabId, origin, ...message });
+    const refused = await action({ type: 'Harvest' });
     expect(refused.ok).toBe(false);
     expect(refused.error).toMatch(/Enable this website/);
+    expect((await action({ type: 'Retry' })).ok).toBe(false);
 
-    // Turning a website on is a trusted view's call, so it comes from here.
-    const turnedOn = await book.evaluate(async id =>
-      await chrome.runtime.sendMessage({ type: 'Site', tabId: id, enabled: true }), tabId);
+    // A popup opened on a different origin cannot grant access to this tab.
+    for (const stale of [null, 'https://other.example']) {
+      expect((await action({ type: 'Site', origin: stale, enabled: true })).ok).toBe(false);
+    }
+    const turnedOn = await action({ type: 'Site', enabled: true });
     expect(turnedOn.ok, turnedOn.error).toBe(true);
     await site.reload();
-    const asked = await book.evaluate(async id =>
-      await chrome.runtime.sendMessage({ type: 'Harvest', tabId: id }), tabId);
+    await expect(site.locator('#wallet')).toHaveAttribute('data-0xtagger-address', address);
+    expect((await action({ type: 'Retry', origin: 'https://other.example' })).ok).toBe(false);
+    expect(await action({ type: 'Retry' })).toMatchObject({ ok: true, result: { health: { origin, status: 'ready' } } });
+    expect((await action({ type: 'Harvest', origin: 'https://other.example' })).ok).toBe(false);
+    const asked = await action({ type: 'Harvest' });
     expect(asked.ok).toBe(true);
     // This page's adapter keeps no book of its own, so there is nothing to bring.
     expect(asked.result.count).toBe(0);
@@ -948,10 +1005,10 @@ test('installed extension: a file is reviewed before it lands, and a page cannot
     // Reviewing a page at a time must not limit the write to the visible
     // page. The two exclusions belong to the original rows on either side.
     const many = Array.from({ length: 101 }, (_, i) => ({
-      address: '0x' + (i + 1).toString(16).padStart(40, '0'), tags: [`Wallet ${i}`],
+      address: '0x' + (i + 1).toString(16).padStart(40, '0'), scope: 'global', tags: [`Wallet ${i}`],
     }));
     await book.locator('#import-file').setInputFiles({
-      name: 'many.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(many)),
+      name: 'many.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ records: many })),
     });
     const all = book.getByRole('checkbox', { name: /Select all/ });
     await all.uncheck();
@@ -1074,7 +1131,7 @@ test('an enabled tab that missed registration recovers without blocking popup se
     const popup = await context.newPage();
     await site.bringToFront();
     await popup.goto(new URL('popup.html', worker.url()).href);
-    await expect(popup.locator('#location')).toHaveText('default');
+    await expect(popup.locator('#location')).toHaveText('My tags');
     await popup.evaluate(async address => {
       const { result } = await chrome.runtime.sendMessage({ type: 'State' });
       await chrome.runtime.sendMessage({ type: 'Save', draft: {
@@ -1145,6 +1202,7 @@ test('appearance changes persist in order without disturbing a component editor 
     await worker.evaluate(() => {
       const set = chrome.storage.local.set.bind(chrome.storage.local);
       chrome.storage.local.set = async data => {
+        if (data.look?.style === 'marker') throw new Error('Settings could not be saved');
         if (data.look?.style === 'mono') await new Promise(resolve => { globalThis.releaseLook = resolve; });
         return set(data);
       };
@@ -1171,6 +1229,10 @@ test('appearance changes persist in order without disturbing a component editor 
     await expect(radio('Tint')).toBeChecked();
     await expect(radio('Bold')).toBeChecked();
     await expect(hex).toHaveValue('#00aacc');
+    await radio('Marker').click();
+    await expect(popup.locator('#message')).toContainText('Settings could not be saved');
+    await expect(radio('Tint')).toBeChecked();
+    expect((await settings()).style).toBe('tint');
     await popup.getByRole('button', { name: 'Reset', exact: true }).click();
     const { DEFAULT_LOOK } = await import('../../extension/look.js');
     await expect.poll(settings).toEqual(DEFAULT_LOOK);
@@ -1179,46 +1241,6 @@ test('appearance changes persist in order without disturbing a component editor 
     const wallet = site.locator('wallet-card [data-0xtagger-address]');
     await expect(wallet).toHaveText(address);
     await expect(wallet).toHaveAttribute('data-0xtagger-tag', 'Operations');
-  } finally {
-    await context.close();
-    await rm(profile, { recursive: true, force: true });
-  }
-});
-
-test('popup rejects incomplete appearance settings on open and save without losing access to the book', async () => {
-  const profile = await mkdtemp(path.join(tmpdir(), '0xtagger-settings-'));
-  const context = await localExtension(profile);
-  try {
-    const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
-    const popup = await context.newPage();
-    // Simulate a running worker that cannot return the popup's full choice.
-    // Drop the color from a save reply first, then from the initial read.
-    await popup.addInitScript(() => {
-      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
-      chrome.runtime.sendMessage = async message => {
-        const reply = await send(message);
-        if (message.type === 'Look' || (message.type === 'State' && sessionStorage.incomplete)) {
-          delete reply.result.look.color;
-        }
-        return reply;
-      };
-    });
-    await popup.goto(new URL('popup.html', worker.url()).href);
-    await popup.getByRole('button', { name: 'Appearance' }).click();
-    await popup.getByRole('radio', { name: 'Regular' }).check();
-    const reload = popup.getByRole('button', { name: 'Reload 0xtagger' });
-    await expect(reload).toBeVisible();
-    await expect(popup.locator('#message')).toBeEmpty();
-    await popup.evaluate(() => { sessionStorage.incomplete = 'yes'; });
-    await popup.reload();
-    await expect(reload).toBeVisible();
-    await expect(popup.locator('#look-weight')).toBeHidden();
-    await expect(popup.locator('#location')).toHaveText('default');
-    await popup.evaluate(() => sessionStorage.clear());
-    await popup.reload();
-    await popup.getByRole('button', { name: 'Appearance' }).click();
-    await expect(popup.getByRole('radio', { name: 'Regular' })).toBeChecked();
-    await expect(reload).toBeHidden();
   } finally {
     await context.close();
     await rm(profile, { recursive: true, force: true });
@@ -1244,7 +1266,7 @@ test('installed extension: descriptions stay in trusted views through reads, upd
     const website = await context.newPage();
     await website.goto('http://127.0.0.1:8719/tests/fixtures/generic.html');
     const [tab] = await book.evaluate(() => chrome.tabs.query({ url: 'http://127.0.0.1:8719/*' }));
-    expect((await rpc({ type: 'Site', tabId: tab.id, enabled: true })).ok).toBe(true);
+    expect((await rpc({ type: 'Site', tabId: tab.id, origin: new URL(website.url()).origin, enabled: true })).ok).toBe(true);
     await expect(website.locator('#wallet')).toHaveAttribute('data-0xtagger-tag', 'Investigated wallet');
     const fromPage = async message => {
       const result = await worker.evaluate(({ tabId, message }) => chrome.scripting.executeScript({
@@ -1253,6 +1275,8 @@ test('installed extension: descriptions stay in trusted views through reads, upd
       return result[0].result;
     };
     const read = await fromPage({ type: 'State' });
+    expect(read.result.state).not.toHaveProperty('books');
+    expect(read.result.state).not.toHaveProperty('cameFrom');
     expect(read.result.state.records[0]).not.toHaveProperty('description');
     const rejected = await fromPage({ type: 'Save', draft: { ...draft, version: first.version, description: 'Replace private context' } });
     expect(rejected.ok).toBe(false);

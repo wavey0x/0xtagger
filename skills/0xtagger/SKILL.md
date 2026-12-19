@@ -16,7 +16,9 @@ Pass full addresses; use `--chain ID` for one network, `--find TEXT` to search t
 0xtagger lookup --find TEXT
 ```
 
-First tag is preferred; others are aliases. Source means origin, not verification. Lookup exits: `0` includes absent addresses; `2` means unavailable, never untagged. On an authentication failure report it and stop.
+The first tag is preferred. Other tags are aliases. The source records where a tag came from and does not verify it.
+
+Only exit `0` can establish that a tag is absent. Exit `1` means invalid input or a local setup error. If there is no saved CLI connection, the lookup never reached the server. Tell the user to run `0xtagger connect` in a private terminal and keep the link out of chat. Exit `2` means the book is unavailable. On an authentication failure, report it and stop.
 
 ## Write names
 

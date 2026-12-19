@@ -1,14 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { IDBFactory, IDBKeyRange as FakeKeyRange } from 'fake-indexeddb';
+import { createRecords } from '../extension/records.js';
 import { createStore } from '../extension/store.js';
-import { applyChange, normalizeAPI, normalizeDescription, parseConnectLink, readBookFile, reviewImport, sourceName, validateRecord } from '../extension/shared.js';
+import { applyChange, normalizeAPI, normalizeDescription, parseConnectLink, readBookFile, writeBookFile, reviewImport, sourceName, validateRecord } from '../extension/shared.js';
 
 const address = '0x' + 'ab'.repeat(20);
 const other = '0x' + 'cd'.repeat(20);
 const third = '0x' + 'ef'.repeat(20);
 const host = 'http://127.0.0.1:8712';
-const token = 'test-only-secret';
+const token = 'test-only-secret'.padEnd(43, 'A');
 const onServer = { kind: 'server', url: host, token };
 const response = (value, status = 200, mark = null, role = 'writer') => ({
   ok: status >= 200 && status < 300, status,
@@ -34,15 +35,14 @@ function harness({ remote = [], notify = () => {} } = {}) {
     set: async entries => { writes.push(...Object.keys(entries)); Object.assign(saved, structuredClone(entries)); },
     remove: async keys => { for (const key of [].concat(keys)) delete saved[key]; },
   };
-  // A stand-in for server.py: a revision that changes with the book, a
-  // conditional read, one record at a time and many in one go.
   let revision = 0;
   const held = (address, scope) => book.find(item => item.address === address && item.scope === scope) || null;
   const apply = ({ address, scope, tags, source, description }) => {
     revision += 1;
     // As server.py does: an origin is settled when the record is created.
-    const origin = held(address, scope)?.source || source || null;
-    const context = description ?? held(address, scope)?.description;
+    const previous = held(address, scope);
+    const origin = previous ? previous.source : source;
+    const context = description ?? previous?.description;
     const next = tags.length ? { address, scope, tags, version: 'v' + revision, ...(origin ? { source: origin } : {}), ...(context ? { description: context } : {}) } : null;
     book = [...book.filter(item => item.address !== address || item.scope !== scope), ...(next ? [next] : [])];
     return next;
@@ -51,27 +51,25 @@ function harness({ remote = [], notify = () => {} } = {}) {
     calls.push({ url, ...options });
     if (intercept) { const result = await intercept(url, options); if (result) return result; }
     const mark = `"${revision}"`;
-    const path = url.slice(url.indexOf('/tags'));
     if (!options.method) {
       if (options.headers?.['If-None-Match'] === mark) return response(null, 304, mark);
       return response({ records: book }, 200, mark);
     }
-    const body = JSON.parse(options.body);
-    if (path === '/tags') {
-      const conflicts = body.changes.filter(change => change.version !== (held(change.address, change.scope)?.version || null));
-      if (conflicts.length) return response({ detail: 'Saved elsewhere while this file was being added.', conflicts }, 409, mark);
-      return response({ records: body.changes.map(apply) }, 200, `"${revision}"`);
+    const { changes } = JSON.parse(options.body);
+    const conflicts = [];
+    for (const { address, scope, version } of changes) {
+      const current = held(address, scope);
+      if (version !== (current?.version ?? null)) conflicts.push({ address, scope, current });
     }
-    const [, scope, at] = path.split('/').map(decodeURIComponent).filter((_, index) => index !== 0);
-    const current = held(at, scope);
-    if (body.version !== (current?.version || null)) return response({ current }, 409, mark);
-    return response({ record: apply({ address: at, scope, ...body }) }, 200, `"${revision}"`);
+    if (conflicts.length) return response({ detail: 'Saved elsewhere.', conflicts }, 409, mark);
+    return response({ records: changes.map(apply) }, 200, `"${revision}"`);
   };
   // One database per harness, so a restart reopens the same books and a
   // different test never sees them.
   const indexedDB = new IDBFactory();
-  const make = () => createStore({ storage, fetch, indexedDB, keyRange: FakeKeyRange,
-    now: () => ++clock, uuid: () => `id-${++counter}`, notify });
+  const now = () => ++clock;
+  const make = () => createStore({ storage, fetch, now, notify, uuid: () => `id-${++counter}`,
+    local: createRecords({ indexedDB, keyRange: FakeKeyRange }) });
   const corrupt = async (id, row) => {
     const database = await new Promise((resolve, reject) => {
       const request = indexedDB.open('0xtagger', 1);
@@ -89,6 +87,7 @@ function harness({ remote = [], notify = () => {} } = {}) {
   return { store: make(), make, saved, calls, storage, fetch, writes, corrupt,
     remote: () => book, intercept: value => { intercept = value; } };
 }
+const importRows = (store, rows) => store.merge(rows, store.state().activeBook);
 const write = (store, tags, { book = store.state().activeBook, at = address, version = null, source } = {}) =>
   store.save({ book, address: at, scope: 'global', tags, version, source });
 
@@ -179,6 +178,14 @@ test('a connect link carries the key in the fragment, which is never sent to the
   assert.deepEqual(parseConnectLink(`  ${host}/#key=${token}  `), { url: normalizeAPI(host), token });
   assert.throws(() => parseConnectLink(host), /access key/);
   assert.throws(() => parseConnectLink('nonsense'), /link/);
+  assert.deepEqual(parseConnectLink(`https://book.example/private/#key=${token}`),
+    { url: 'https://book.example/private', token });
+  for (const link of [
+    `http://book.example#key=${token}`, `https://user:secret@book.example#key=${token}`,
+    `${host}#key=${token.slice(1)}`, `${host}#key=${token}x`, `${host}#key=${token.slice(1)}!`,
+    'https://book.example?key=secret#key=other', 'https://book.example#key=secret&key=other',
+    'https://book.example#key=secret\nhttps://other.example#key=second',
+  ]) assert.throws(() => parseConnectLink(link), error => !error.message.includes('secret'));
 });
 
 test('a phone handoff is bound to the current server, outside the shared snapshot', async () => {
@@ -237,7 +244,7 @@ test('a second local server gets a name of its own', async () => {
   await store.add({ storage: onServer });
   await store.add({ storage: { kind: 'server', url: 'http://127.0.0.1:8713', token } });
   assert.deepEqual(store.state().books.map(item => item.name),
-    ['default', 'Local server', '127.0.0.1:8713']);
+    ['My tags', 'Local server', '127.0.0.1:8713']);
 });
 
 // Connecting and copying are two things. A book is opened as it is, and what
@@ -328,6 +335,37 @@ test('the last place for a book is settled in the queue, not before it', async (
   assert.equal(store.state().books.length, 20);
 });
 
+test('invalid book settings cannot erase or silently redirect the saved books', async () => {
+  const { store, saved, make, calls, writes } = harness();
+  await store.init();
+  await store.add({ storage: onServer });
+  const original = structuredClone(saved);
+  const before = writes.length;
+  for (const corrupt of [
+    state => { state.books[0] = null; },
+    state => { delete state.activeBook; },
+    state => { state.books[1].storage.url = 'http://other.example'; },
+    state => { state.books[1].storage.token = 'short'; },
+  ]) {
+    Object.assign(saved, structuredClone(original));
+    corrupt(saved);
+    await assert.rejects(make().init());
+  }
+  assert.equal(writes.length, before);
+  assert.equal(calls.length, 1);
+});
+
+test('a partial save cannot mask a restored server snapshot', async () => {
+  const { store, intercept } = harness();
+  await store.init();
+  await store.add({ storage: onServer });
+  await write(store, ['New']);
+  intercept((url, { headers }) => headers['If-None-Match'] === '"0"'
+    ? response(null, 304, '"0"') : response({ records: [] }, 200, '"0"'));
+  await store.refresh();
+  assert.deepEqual(store.state().records, []);
+});
+
 test('removing the open book leaves the one that replaced it as the open book', async () => {
   const { store, make, saved } = harness();
   await store.init();
@@ -407,8 +445,8 @@ test('an interrupted write that landed is answered by what the server now says',
   await store.add({ name: 'Team', storage: onServer });
   intercept((url, options) => {
     if (options.method !== 'PUT') return null;
-    assert.equal(url, `${host}/tags/global/${address}`);
-    const { tags } = JSON.parse(options.body);
+    assert.equal(url, `${host}/tags`);
+    const [{ tags }] = JSON.parse(options.body).changes;
     remote().push({ address, scope: 'global', tags, version: 'landed' });
     intercept(null);
     throw new TypeError('Failed to fetch');
@@ -432,7 +470,7 @@ test('a save is one write, and a file carried in is one write however many it ho
   await write(store, ['Treasury']);
   assert.equal(store.state().stateRevision, settled + 1, 'one save, one write');
 
-  const { added } = await store.merge(Array.from({ length: 500 }, (_, index) => ({
+  const { added } = await importRows(store, Array.from({ length: 500 }, (_, index) => ({
     address: '0x' + index.toString(16).padStart(40, '0'), scope: 'global',
     tags: ['Carried ' + index], version: 'from-file',
   })));
@@ -480,7 +518,7 @@ test('a book carried in from a file joins the one that is open, and never writes
   const { store } = harness();
   await store.init();
   await write(store, ['Treasury']);
-  const { added } = await store.merge([
+  const { added } = await importRows(store, [
     { address: other, scope: 'eip155:8453', tags: ['Payroll'], version: 'from-file' },
   ]);
   assert.equal(added, 1);
@@ -489,7 +527,7 @@ test('a book carried in from a file joins the one that is open, and never writes
   assert.ok(store.state().records.every(entry => entry.version !== 'from-file'),
     'the receiving book issues its own versions');
 
-  await assert.rejects(store.merge([{ address, scope: 'global', tags: ['Renamed'] }]),
+  await assert.rejects(importRows(store, [{ address, scope: 'global', tags: ['Renamed'] }]),
     /Some names changed/);
   assert.equal(store.state().records.find(entry => entry.address === address).tags[0], 'Treasury');
 });
@@ -509,10 +547,10 @@ test('an import whose answer was lost is reconciled, not repeated', async () => 
     intercept(null);
     throw new TypeError('Failed to fetch');
   });
-  await assert.rejects(store.merge([{ address, scope: 'global', tags: ['Treasury'] }]),
+  await assert.rejects(importRows(store, [{ address, scope: 'global', tags: ['Treasury'] }]),
     /could not be reached/);
   // Asked again, the book sees what landed instead of writing over it.
-  await assert.rejects(store.merge([{ address, scope: 'global', tags: ['Treasury'] }]),
+  await assert.rejects(importRows(store, [{ address, scope: 'global', tags: ['Treasury'] }]),
     /Some names changed/);
   assert.equal(store.state().records.length, 1);
   assert.deepEqual(store.state().records[0].tags, ['Treasury']);
@@ -522,7 +560,7 @@ test('a file that is not a book is refused before anything is written', async ()
   const { store } = harness();
   await store.init();
   await write(store, ['Treasury']);
-  await assert.rejects(store.merge([{ address, scope: 'global', tags: [] }]));
+  await assert.rejects(importRows(store, [{ address, scope: 'global', tags: [] }]));
   assert.deepEqual(store.state().records.map(entry => entry.tags[0]), ['Treasury']);
 });
 
@@ -653,7 +691,7 @@ test('a file carried into a book on a server travels in one request', async () =
   await store.init();
   await store.add({ name: 'Team', storage: onServer });
   calls.length = 0;
-  const { added } = await store.merge(Array.from({ length: 50 }, (_, index) => ({
+  const { added } = await importRows(store, Array.from({ length: 50 }, (_, index) => ({
     address: '0x' + index.toString(16).padStart(40, '0'), scope: 'global',
     tags: ['Carried ' + index], version: 'from-file',
   })));
@@ -695,7 +733,7 @@ test('a name we chose, rather than one you typed, gives way to a free one', asyn
   await store.init();
   await store.add({ storage: { kind: 'device' } });
   await store.add({ storage: { kind: 'device' } });
-  assert.deepEqual(store.state().books.map(item => item.name), ['default', 'Address book', 'Address book 2']);
+  assert.deepEqual(store.state().books.map(item => item.name), ['My tags', 'Address book', 'Address book 2']);
 });
 
 test('a book says which kind of storage holds it', async () => {
@@ -726,7 +764,7 @@ test('a Safe address book reads as tags, one record per network', async () => {
   await store.init();
   const csv = ['address,name,chainId', `${address},Treasury,1`, `${address},Treasury,137`,
     `${other},"Operations, EU",8453`].join('\r\n');
-  const result = await store.merge(readBookFile(csv).records);
+  const result = await importRows(store, readBookFile(csv).records);
   assert.equal(result.added, 3);
   assert.deepEqual(store.state().records.map(item => [item.address, item.scope, item.tags[0]]).sort(),
     [[address, 'eip155:1', 'Treasury'], [address, 'eip155:137', 'Treasury'],
@@ -737,7 +775,7 @@ test('a Safe address book reads as tags, one record per network', async () => {
 test('a Safe row keeps a chain this build does not know, and an empty chain is every network', async () => {
   const { store } = harness();
   await store.init();
-  await store.merge(readBookFile(['address,name,chainId', `${address},Treasury,43114`, `${other},Everywhere,`].join('\n')).records);
+  await importRows(store, readBookFile(['address,name,chainId', `${address},Treasury,43114`, `${other},Everywhere,`].join('\n')).records);
   assert.deepEqual(store.state().records.map(item => item.scope).sort(), ['eip155:43114', 'global']);
 });
 
@@ -745,7 +783,7 @@ test('a Safe row keeps a chain this build does not know, and an empty chain is e
 test('a Safe export saved by a spreadsheet still reads', async () => {
   const { store } = harness();
   await store.init();
-  await store.merge(readBookFile(`\uFEFFaddress,name,chainId\n${address},Treasury,1\n`).records);
+  await importRows(store, readBookFile(`\uFEFFaddress,name,chainId\n${address},Treasury,1\n`).records);
   assert.equal(store.state().records[0].tags[0], 'Treasury');
 });
 
@@ -754,7 +792,7 @@ test('a Safe export saved by a spreadsheet still reads', async () => {
 test('a file imports without carrying a version, and the book issues one', async () => {
   const { store } = harness();
   await store.init();
-  await store.merge(readBookFile(JSON.stringify({ records: [{ address, tags: ['Treasury'] }] })).records);
+  await importRows(store, readBookFile(JSON.stringify({ records: [{ address, scope: 'global', tags: ['Treasury'] }] })).records);
   const [held] = store.state().records;
   assert.equal(held.scope, 'global');
   assert.equal(typeof held.version, 'string');
@@ -765,10 +803,11 @@ test('our own export reads back', async () => {
   const { store } = harness();
   await store.init();
   await write(store, ['Treasury', 'Operations']);
-  const exported = JSON.stringify({ records: store.state().records }, null, 2);
+  const exported = writeBookFile(store.state().records);
+  assert.deepEqual(JSON.parse(exported), { records: [{ address, scope: 'global', tags: ['Treasury', 'Operations'] }] });
   const second = harness();
   await second.store.init();
-  await second.store.merge(readBookFile(exported).records);
+  await importRows(second.store, readBookFile(exported).records);
   assert.deepEqual(second.store.state().records.map(item => item.tags), [['Treasury', 'Operations']]);
 });
 
@@ -780,7 +819,7 @@ test('a Safe signer export reads without a header, on every network', async () =
   await store.init();
   const { records, unnamed } = readBookFile([`${address},dudesahn`, `${other},`, `${third},"Smith, A"`].join('\n'));
   assert.equal(unnamed, 1, 'a signer nobody named names nothing');
-  await store.merge(records);
+  await importRows(store, records);
   assert.deepEqual(store.state().records.map(item => [item.address, item.scope, item.tags[0]]).sort(),
     [[address, 'global', 'dudesahn'], [third, 'global', 'Smith, A']].sort());
 });
@@ -791,7 +830,7 @@ test('a Safe signer export reads without a header, on every network', async () =
 test('a blank name is skipped while a malformed named row still names its own line', async () => {
   const { store } = harness();
   await store.init();
-  await assert.rejects(store.merge(readBookFile([
+  await assert.rejects(importRows(store, readBookFile([
     'address,name,chainId', `${address},,1`, 'not-an-address,Oops,1'].join('\n')).records),
     /Row 3: that is not a full Ethereum address/);
   assert.equal(store.state().records.length, 0, 'one file is one decision');
@@ -801,7 +840,7 @@ test('a file that is neither is refused, and a bad row says which row', async ()
   assert.throws(() => readBookFile('name,address\nTreasury,0x1'), /not a 0xtagger export or a Safe address book/);
   const { store } = harness();
   await store.init();
-  await assert.rejects(store.merge(readBookFile(['address,name,chainId', `${address},Treasury,1`, 'not-an-address,Oops,1'].join('\n')).records),
+  await assert.rejects(importRows(store, readBookFile(['address,name,chainId', `${address},Treasury,1`, 'not-an-address,Oops,1'].join('\n')).records),
     /Row 3: that is not a full Ethereum address/);
   assert.equal(store.state().records.length, 0, 'one file is one decision');
 });
@@ -833,15 +872,27 @@ test('a record composed by hand carries no source, and an unknown source is refu
     /not a source a record can carry/);
 });
 
+test('editing a hand-created record never assigns it a new source', async () => {
+  for (const remote of [false, true]) {
+    const { store } = harness();
+    await store.init();
+    if (remote) await store.add({ storage: onServer });
+    await write(store, ['My name']);
+    const [{ version }] = store.state().records;
+    await write(store, ['Corrected'], { version, source: 'safe:page' });
+    assert.equal(store.state().records[0].source, undefined);
+  }
+});
+
 test('a source survives an export and the import that reads it back', async () => {
   for (const [source, name] of [['safe:page', 'Safe'], ['styfi:page', 'stYFI'], ['yrisk:page', 'yRisk']]) {
     const { store } = harness();
     await store.init();
     await write(store, ['Treasury'], { source });
-    const exported = JSON.stringify({ records: store.state().records });
+    const exported = writeBookFile(store.state().records);
     const second = harness();
     await second.store.init();
-    await second.store.merge(readBookFile(exported).records);
+    await importRows(second.store, readBookFile(exported).records);
     assert.equal(second.store.state().records[0].source, source);
     assert.equal(sourceName(second.store.state().records[0].source), name);
   }
@@ -850,7 +901,7 @@ test('a source survives an export and the import that reads it back', async () =
 test('Arkham provenance survives a book import and is named in the UI', async () => {
   const { store } = harness();
   await store.init();
-  await store.merge(readBookFile(JSON.stringify({ records: [
+  await importRows(store, readBookFile(JSON.stringify({ records: [
     { address, scope: 'eip155:1', tags: ['Gate Hot Wallet'], source: 'arkham:api' },
   ] })).records);
   assert.equal(store.state().records[0].source, 'arkham:api');
@@ -860,7 +911,7 @@ test('Arkham provenance survives a book import and is named in the UI', async ()
 test('agent provenance survives a book import and is named in the UI', async () => {
   const { store } = harness();
   await store.init();
-  await store.merge(readBookFile(JSON.stringify({ records: [
+  await importRows(store, readBookFile(JSON.stringify({ records: [
     { address, scope: 'eip155:1', tags: ['Balancer Vault'], source: 'agent' },
   ] })).records);
   assert.equal(store.state().records[0].source, 'agent');
@@ -876,7 +927,7 @@ test('an import carrying nothing writes nothing, asks nothing and moves no revis
   await write(store, ['Treasury']);
   const before = store.state().stateRevision;
   const quiet = calls.length;
-  assert.deepEqual(await store.merge([]), { added: 0 });
+  assert.deepEqual(await importRows(store, []), { added: 0 });
   assert.equal(store.state().stateRevision, before, 'nothing changed, so nothing moved');
   assert.equal(calls.length, quiet, 'and nothing was sent');
 });
@@ -918,18 +969,28 @@ test('a name on one chain does not stand in for a name on another', async () => 
 
 test('leaving out one JSON entry cannot also exclude a different wallet with the same row field', () => {
   const { records } = readBookFile(JSON.stringify({ records: [
-    { row: 7, address, tags: ['Treasury'] },
-    { row: 7, address: other, tags: ['Payroll'] },
+    { row: 7, scope: 'global', address, tags: ['Treasury'] },
+    { row: 7, scope: 'global', address: other, tags: ['Payroll'] },
   ] }));
   assert.deepEqual(reviewImport(records).add.map(item => item.row), [1, 2]);
   assert.throws(() => readBookFile('{"records": {}}'), /not an address book/);
 });
 
+test('a malformed import cannot silently become global or hide a valid scoped name', () => {
+  const record = { address, scope: 'eip155:1', tags: ['Treasury'] };
+  assert.throws(() => readBookFile(JSON.stringify([record])), /not a 0xtagger export/);
+  const { add, invalid } = reviewImport([
+    { address, tags: ['Missing scope'] }, { ...record, source: '?' }, record,
+  ]);
+  assert.deepEqual(invalid.map(item => item.row), [1, 2]);
+  assert.deepEqual(add, [{ ...record, row: 3 }]);
+});
+
 test('a review keeps the rest when one row cannot be read, and counts a repeat once', async () => {
   const outcome = reviewImport([
-    { row: 2, address, tags: ['Treasury'] },
-    { row: 3, address, tags: ['Treasury again'] },
-    { row: 4, address: other, tags: ['Payroll'] },
+    { row: 2, address, scope: 'global', tags: ['Treasury'] },
+    { row: 3, address, scope: 'global', tags: ['Treasury again'] },
+    { row: 4, address: other, scope: 'global', tags: ['Payroll'] },
   ], []);
   assert.deepEqual(outcome.add.map(item => item.tags[0]), ['Treasury', 'Payroll']);
   assert.deepEqual(outcome.invalid.map(item => item.row), [3]);
@@ -955,7 +1016,7 @@ test('a source read from a file survives all the way into the book', async () =>
   const { store } = harness();
   await store.init();
   const { records } = readBookFile(`${address},dudesahn`);
-  await store.merge(records);
+  await importRows(store, records);
   assert.equal(store.state().records[0].source, 'safe:address-book');
 });
 
@@ -967,11 +1028,12 @@ test('an import lands in the book it was reviewed against, or it does not land',
   const first = store.state().activeBook;
   await store.add({ name: 'Second', storage: { kind: 'device' } });
   assert.notEqual(store.state().activeBook, first);
-  await assert.rejects(store.merge([{ address, tags: ['Treasury'] }], first),
-    /switched address books/);
+  const rows = [{ address, scope: 'global', tags: ['Treasury'] }];
+  await assert.rejects(store.merge(rows), /switched address books/);
+  await assert.rejects(store.merge(rows, first), /switched address books/);
   assert.equal(store.state().records.length, 0);
   // Reviewed against the book that is actually open, it lands.
-  assert.deepEqual(await store.merge([{ address, tags: ['Treasury'] }], store.state().activeBook), { added: 1 });
+  assert.deepEqual(await store.merge(rows, store.state().activeBook), { added: 1 });
 });
 
 // A copy of a book is the same book somewhere else, origins included.
@@ -983,12 +1045,13 @@ test('pasting a link again for a server already here replaces its key', async ()
   const { store, calls } = harness();
   await store.init();
   const { book } = await store.add({ storage: onServer });
-  await store.add({ storage: { kind: 'server', url: host, token: 'rotated-secret' } });
+  const replacement = 'rotated-secret'.padEnd(43, 'A');
+  await store.add({ storage: { ...onServer, token: replacement } });
   assert.equal(store.state().books.length, 2, 'and does not make a second book for it');
 
   await store.refresh();
   const asked = calls.filter(call => call.headers?.Authorization).at(-1);
-  assert.equal(asked.headers.Authorization, 'Bearer rotated-secret');
+  assert.equal(asked.headers.Authorization, 'Bearer ' + replacement);
   assert.equal(store.state().activeBook, book);
 });
 
@@ -1013,7 +1076,7 @@ test('a replacement key that does not open the book is refused, and the old one 
   await store.init();
   await store.add({ storage: onServer });
   intercept(async () => response({ detail: 'rejected' }, 401));
-  await assert.rejects(store.add({ storage: { kind: 'server', url: host, token: 'typo' } }), /rejected|refused|Access/i);
+  await assert.rejects(store.add({ storage: { kind: 'server', url: host, token: 'typo'.padEnd(43, 'A') } }), /rejected|refused|Access/i);
   intercept(null);
   await store.refresh();
   assert.equal(calls.filter(call => call.headers?.Authorization).at(-1).headers.Authorization, `Bearer ${token}`);
@@ -1032,7 +1095,7 @@ test('a book opening empty is told which book it came from, and copies it as it 
 
   await store.add({ storage: { kind: 'device' } });
   const empty = store.state().activeBook;
-  assert.deepEqual(store.state().cameFrom, { id: first, name: 'default', count: 2 });
+  assert.deepEqual(store.state().cameFrom, { id: first, name: 'My tags', count: 2 });
 
   // One of them goes while the offer is on screen. What arrives is what the
   // book holds now, not what it held when the offer was made.
@@ -1111,10 +1174,10 @@ test('descriptions round-trip through exports, imports and book copies; existing
   await store.save({ book: store.state().activeBook, address, scope: 'global', tags: ['Wallet'],
     version: null, description: 'Useful context', source: 'agent' });
   const first = store.state().activeBook;
-  const exported = readBookFile(JSON.stringify({ records: store.state().records })).records;
+  const exported = readBookFile(writeBookFile(store.state().records)).records;
   const second = harness().store;
   await second.init();
-  await second.merge(exported);
+  await importRows(second, exported);
   assert.equal(second.state().records[0].description, 'Useful context');
   const review = reviewImport([{ ...exported[0], description: 'Do not replace' }], second.state().records);
   assert.equal(review.kept, 1);

@@ -1,13 +1,13 @@
 [project]
 name = "0xtagger"
 version = "1"
-description = "A small self-hosted address book for the 0xtagger Chrome extension"
+description = "Private Ethereum address book with a self-hosted web interface and CLI"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "wavey0x" }]
 requires-python = ">=3.10"
-dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
+dependencies = ["fastapi>=0.115,<1", "pydantic>=2,<3", "uvicorn>=0.30,<1"]
 
 [project.scripts]
 0xtagger = "oxtagger_cli:main"
@@ -17,7 +17,7 @@ Source = "https://github.com/wavey0x/0xtagger"
 Issues = "https://github.com/wavey0x/0xtagger/issues"
 
 [dependency-groups]
-dev = ["httpx>=0.27,<1", "pytest>=8,<10"]
+dev = ["httpx2>=2,<3", "pytest>=8,<10"]
 
 [tool.uv]
 exclude-newer = "7 days"
@@ -27,7 +27,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-py-modules = ["server", "oxtagger_cli", "book_keys"]
+py-modules = ["server", "oxtagger_cli", "book_keys", "book_backup", "book_data"]
 packages = ["oxtagger_ui"]
 include-package-data = false
 
@@ -36,8 +36,10 @@ oxtagger_ui = "extension"
 
 [tool.setuptools.package-data]
 oxtagger_ui = [
-    "book.html", "book.webmanifest", "*.js", "*.css", "stores/*.js",
-    "icons/*.svg", "icons/app-*.png", "icons/touch-*.png", "vendor/*.js", "vendor/LICENSE*",
+    "book.html", "book.webmanifest", "book-web.js", "book.js", "book-share.js", "book.css",
+    "colors.js", "colors.css", "editor.js", "editor.css", "motion.css", "ui.js", "ui.css",
+    "shared.js", "store.js", "stores/server.js", "reorder.js", "icons.js", "checksum.js", "networks.js",
+    "icons/mark.svg", "icons/app-*.png", "icons/touch-*.png", "vendor/*.js", "vendor/LICENSE*",
 ]
 
 [tool.pytest.ini_options]

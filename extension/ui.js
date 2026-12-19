@@ -1,19 +1,11 @@
-import { applyChange, hostPermission, normalizeScope, parseAddress, parseConnectLink } from './shared.js';
+import { applyChange, rpc, hostPermission, normalizeScope, parseAddress, parseConnectLink } from './shared.js';
 import { quickNetworks, scopeOf } from './networks.js';
-import { CHEVRON_ICON, CLOSE_ICON, COPIED_ICON, DEVICE_ICON, PENCIL_ICON, PLUS_ICON, SERVER_ICON, networkMark } from './icons.js';
+import { CHEVRON_ICON, CLOSE_ICON, COPIED_ICON, COPY_ICON, confirmCopied, resetCopy, DEVICE_ICON, PENCIL_ICON, PLUS_ICON, SERVER_ICON, networkMark } from './icons.js';
 
 export const emptyState = { books: [], activeBook: null, bookName: '', bookKind: 'device', cameFrom: null, records: [], stateRevision: -1, syncedAt: null, error: null };
 export const shortAddress = display => `${display.slice(0, 8)}…${display.slice(-6)}`;
 export const $ = selector => document.querySelector(selector);
-export async function rpc(message) {
-  const response = await chrome.runtime.sendMessage(message);
-  if (!response?.ok) {
-    const error = new Error(response?.error || 'The extension could not respond.');
-    Object.assign(error, { status: response?.status, current: response?.current });
-    throw error;
-  }
-  return response.result;
-}
+
 // An update arrives either whole or as one record. A view that is not exactly
 // one revision behind the same book has missed something and asks for the rest.
 export function watchBook(held, render) {
@@ -143,6 +135,9 @@ export function resultKeys(input, list, { row, primary, copy, fallback }) {
 // Every control that carries one already has its own accessible name, so this
 // is the sighted reader's half of a tooltip and nothing is announced twice.
 export function tooltips() {
+  // A touch tap can synthesize focus without a matching pointer exit.
+  // Every action already has a name, and a phone has no hover target.
+  if (!matchMedia('(any-hover: hover)').matches) return;
   const tip = document.createElement('div');
   tip.className = 'tip';
   tip.popover = 'manual';
@@ -152,7 +147,7 @@ export function tooltips() {
   let timer;
   // A book update can remove a hovered result without firing pointerout.
   const changed = new MutationObserver(() => {
-    if (!target?.isConnected || !target.getClientRects().length) hide();
+    if (!target?.isConnected || !target.getClientRects().length || hint(target) !== tip.textContent) hide();
   });
   function hide() {
     clearTimeout(timer);
@@ -186,7 +181,7 @@ export function tooltips() {
     const fits = under + box.height + 6 <= innerHeight;
     tip.style.left = `${Math.max(6, Math.min(document.documentElement.clientWidth - box.width - 6, anchor.left + (anchor.width - box.width) / 2))}px`;
     tip.style.top = `${Math.max(6, fits ? under : line.top - box.height - 4)}px`;
-    changed.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
+    changed.observe(document.body, { childList: true, subtree: true, attributeFilter: ['hidden', 'data-tip'] });
   }
   const schedule = event => {
     const element = event.target.closest?.('[data-tip]');
@@ -209,13 +204,11 @@ export function tooltips() {
   document.addEventListener('focusout', hide);
   document.addEventListener('keydown', hide, true);
   window.addEventListener('blur', hide);
+  document.addEventListener('visibilitychange', hide);
   window.addEventListener('resize', hide);
   window.addEventListener('scroll', hide, { capture: true, passive: true });
 }
 
-export function currentSnapshot(next, current) {
-  return Number.isSafeInteger(next?.stateRevision) && next.stateRevision >= current.stateRevision;
-}
 export function syncText(state) {
   // A book kept here is simply saved; only a book that travels has news.
   if (state.bookKind === 'device') return '';
@@ -226,7 +219,8 @@ export function syncText(state) {
 }
 export function dismissDialog(dialog, close) {
   dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
-  dialog.addEventListener('pointerdown', event => {
+  // A swipe that starts on the backdrop is not a tap to dismiss.
+  dialog.addEventListener('click', event => {
     const box = dialog.getBoundingClientRect();
     if (event.target === dialog && (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom)) close();
   });
@@ -482,92 +476,112 @@ export function bookPicker({ connect, remove, tell }) {
   };
 }
 
-// Making a book is the one moment its storage is chosen, and the one moment
-// another book's addresses are copied into it.
-export function connectForm({ container, created, busy, error, visible = () => {} }) {
-  const modal = container instanceof HTMLDialogElement;
-  let pending = false;
+// Only the static command is copyable. The server returns the credential.
+export function keyHelp(details, client) {
+  details.insertAdjacentHTML('beforeend', `
+    <div class="setup-choice">Run on your server
+      <div role="group" aria-label="Installation method">
+        <button type="button" class="quiet" aria-pressed="true" value="uv run">uv</button>
+        <button type="button" class="quiet" aria-pressed="false" value="docker compose exec book">Docker</button>
+      </div>
+    </div>
+    <div class="setup-command">
+      <code></code>
+      <button type="button" class="quiet icon" aria-label="Copy command" title="Copy command">${COPY_ICON}</button>
+    </div>`);
+  const methods = details.querySelectorAll('[aria-pressed]');
+  const code = details.querySelector('code');
+  const copy = details.querySelector('.icon');
+  function select(method) {
+    resetCopy(copy);
+    for (const button of methods) button.setAttribute('aria-pressed', button === method);
+    const args = client === 'extension' ? 'laptop --role writer --link' : 'web --role writer';
+    code.textContent = `${method.value} 0xtagger keys create ${args}`;
+  }
+  for (const method of methods) method.onclick = () => select(method);
+  select(methods[0]);
+  copy.onclick = async () => {
+    const text = code.textContent;
+    try {
+      await navigator.clipboard.writeText(text);
+      if (details.open && text === code.textContent) confirmCopied(copy);
+    } catch {
+      if (details.open && text === code.textContent) getSelection().selectAllChildren(code);
+    }
+  };
+}
+
+export function connectForm({ busy, error }) {
+  const dialog = $('#server');
+  const form = $('#connect-book');
+  const link = $('#connect-link');
+  const submit = $('#connect');
+  const destination = $('#destination');
+  const help = $('#link-help');
+  keyHelp(help, 'extension');
+  dialog.querySelector('.view-heading button').innerHTML = CLOSE_ICON;
   let checking;
-  container.innerHTML = `<header class="view-heading"><h2>Connect to a server</h2><button type="button" class="quiet icon" data-cancel aria-label="Close">${CLOSE_ICON}</button></header>
-    <form id="connect-book" novalidate>
-      <label for="connect-link">Server link</label>
-      <input id="connect-link" type="password" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="http://127.0.0.1:8712#key=\u2026">
-      <p id="server-error" class="message" role="alert"></p>
-      <details class="setup-note"><summary>Need a link?</summary>
-        <p class="muted">Ask the book owner for a connection link issued for this extension.</p></details>
-      <footer class="form-actions"><button type="button" class="quiet" data-cancel>Cancel</button><button id="connect" type="submit" class="primary">Connect</button></footer>
-    </form>`;
-  const get = selector => container.querySelector(selector);
-  const form = get('form');
-  const link = get('#connect-link');
-  const opened = () => (modal ? container.open : !container.hidden);
   function validation(message = '') {
-    get('#server-error').textContent = message;
+    $('#server-error').textContent = message;
     if (message) link.setAttribute('aria-invalid', 'true');
     else link.removeAttribute('aria-invalid');
   }
   function close() {
-    if (modal) container.close(); else container.hidden = true;
-    // The link carries the key to a book. It has no reason to outlive the
-    // moment it was used in.
-    clearTimeout(checking); form.reset(); validation(); get('.setup-note').open = false;
-    visible(false); $('#location').focus();
+    clearTimeout(checking);
+    form.reset();
+    validation();
+    destination.textContent = '';
+    help.open = false;
+    dialog.close();
+    $('#location').focus();
   }
-  container.querySelectorAll('[data-cancel]').forEach(button => { button.onclick = close; });
-  if (modal) dismissDialog(container, close);
-  else container.addEventListener('keydown', event => { if (event.key === 'Escape' && !event.isComposing) { event.preventDefault(); close(); } });
-  // Read as it is typed, never reached for: the link is checked for being one,
-  // and nothing is sent anywhere until Connect says so. Complaining mid-word
-  // helps nobody, so the field is given a moment to be finished in first.
+  dialog.querySelectorAll('[data-cancel]').forEach(button => { button.onclick = close; });
+  dismissDialog(dialog, close);
+  // Show where the credential will go without sending anything while typing.
   link.oninput = () => {
     clearTimeout(checking);
     validation();
-    const value = link.value.trim();
-    if (!value) return;
-    checking = setTimeout(() => {
-      try { parseConnectLink(value); }
-      catch (failure) { validation(failure.message); }
-    }, 400);
+    destination.textContent = '';
+    if (!link.value.trim()) return;
+    try { destination.textContent = parseConnectLink(link.value).url; }
+    catch (failure) { checking = setTimeout(() => validation(failure.message), 400); }
   };
   form.onsubmit = async event => {
     event.preventDefault();
-    if (pending) return;
-    let where;
-    try { where = { kind: 'server', ...parseConnectLink(link.value) }; }
-    catch (failure) { validation(failure.message); link.focus(); return; }
-    // Asked for before anything is awaited: Chrome grants access only while
-    // the click that asked for it is still the reason, and the first await
-    // ends that. Everything else can wait for the answer.
-    const permission = chrome.permissions.request({ origins: [hostPermission(where.url)] });
+    if (submit.disabled) return;
     clearTimeout(checking);
-    pending = true; busy(true); get('#connect').disabled = true; get('#connect').textContent = 'Connecting\u2026';
+    let storage;
+    try { storage = { kind: 'server', ...parseConnectLink(link.value) }; }
+    catch (failure) { validation(failure.message); link.focus(); return; }
+    // The grant needs this user gesture. Do not await anything before asking.
+    const permission = chrome.permissions.request({ origins: [hostPermission(storage.url)] });
+    link.value = '';
+    link.disabled = submit.disabled = true;
+    submit.textContent = 'Connecting…';
+    form.querySelector('[data-cancel]').textContent = 'Close';
     validation();
-    link.disabled = true;
-    get('footer [data-cancel]').textContent = 'Close';
+    busy(true);
     try {
-      if (!await permission) throw new Error('Access to that server was not granted.');
-      await rpc({ type: 'AddBook', name: '', storage: where });
-      created();
-      // The book opening is the proof it worked, so nothing else says so — and
-      // nothing is asked about carrying names over. A book that opens empty
-      // says so itself, where it is empty, for as long as it stays that way.
-      if (opened()) close();
+      if (!await permission) throw new Error('Access declined. Paste the link again to retry.');
+      await rpc({ type: 'AddBook', name: '', storage });
+      if (dialog.open) close();
     } catch (failure) {
-      if (opened()) get('#server-error').textContent = failure.message; else error(failure);
+      if (dialog.open) validation(failure.message);
+      else error(failure);
     } finally {
-      pending = false; busy(false); get('#connect').disabled = false; get('#connect').textContent = 'Connect';
-      get('footer [data-cancel]').textContent = 'Cancel';
-      link.disabled = false;
-      if (opened()) link.focus();
+      busy(false);
+      link.disabled = submit.disabled = false;
+      submit.textContent = 'Connect';
+      form.querySelector('[data-cancel]').textContent = 'Cancel';
+      if (dialog.open) link.focus();
       else if (document.activeElement === document.body) $('#location').focus({ preventScroll: true });
     }
   };
   return {
     open() {
-      if (pending) return;
-      clearTimeout(checking); form.reset(); validation();
-      if (modal) container.showModal(); else container.hidden = false;
-      visible(true); link.focus();
+      if (submit.disabled) return;
+      dialog.showModal();
+      link.focus();
     },
   };
 }

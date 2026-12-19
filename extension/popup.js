@@ -1,6 +1,6 @@
-import { hostPermission, matchName, parseAddress } from './shared.js';
+import { rpc, currentSnapshot, hostPermission, matchName, parseAddress } from './shared.js';
 import { appearancePanel } from './appearance.js';
-import { $, rpc, emptyState, currentSnapshot, syncText, bookPicker, connectForm, watchBook, tooltips, networkPicker, resultHints, resultKeys, shortAddress } from './ui.js';
+import { $, emptyState, syncText, bookPicker, watchBook, tooltips, networkPicker, resultHints, resultKeys, shortAddress } from './ui.js';
 import { compareScopes, scopeName } from './networks.js';
 import { addressIdentity, checksumAddress } from './checksum.js';
 import { BACK_ICON, BOOK_ICON, CLOSE_ICON, COPY_ICON, GLOBE_ICON, PENCIL_ICON, SEARCH_ICON, confirmCopied, networkMark, resetCopy, walletMark } from './icons.js';
@@ -15,7 +15,6 @@ let state = emptyState;
 let sites = {};
 let tab;
 let siteURL;
-let busy = false;
 let siteBusy = false;
 let hasAccess = false;
 let health = null;
@@ -27,10 +26,9 @@ let siteError = '';
 let fromResults = null;
 let recordsByAddress;
 let editor = null;
-let reloadNeeded = false;
 const shadow = $('#editor-host').attachShadow({ mode: 'open' });
 let editorReady;
-const bookSearch = new BroadcastChannel('0xtagger-book-search');
+const bookRequests = new BroadcastChannel('0xtagger-book');
 const theme = matchMedia('(prefers-color-scheme: dark)');
 const applyTheme = () => $('#editor-host').toggleAttribute('data-dark', theme.matches);
 theme.addEventListener('change', applyTheme); applyTheme();
@@ -211,6 +209,8 @@ function renderFinder(step = '') {
   // Filtering while typing and receiving a sync stay still.
   output.dataset.step = step;
   const value = input.value.trim();
+  $('#connect-empty').hidden = Boolean(value) || !state.activeBook || state.bookKind !== 'device' ||
+    state.books.length !== 1 || Boolean(state.records.length);
   $('#lookup-clear').hidden = !input.value;
   const address = parseAddress(value);
   input.rows = address ? 2 : 1;
@@ -237,10 +237,11 @@ function renderFinder(step = '') {
   }
   if (!value) {
     $('#lookup-status').textContent = '';
-    // The placeholder has already said what this takes. Only a book with
-    // nothing in it needs a word, because it has nothing else to show.
-    if (!state.records.length) output.append(node('p', 'lookup-hint', state.readOnly
-      ? 'No tags yet in this read-only book.' : 'No tags yet. Paste a wallet address to start.'));
+    if (!state.records.length) {
+      const hint = state.readOnly ? 'No tags yet · Read only'
+        : siteURL ? 'No tags yet' : 'Open a site to enable tags';
+      output.append(node('p', 'lookup-hint', hint));
+    }
     return;
   }
   if (address) { renderExact(address, output); return; }
@@ -287,15 +288,11 @@ function renderFinder(step = '') {
   }
   actions.append(resultHints('Open'));
 }
-const setup = connectForm({ container: $('#server'), state: () => state, created: render,
-  busy: value => { busy = value; render(); }, error: tell,
-  visible: open => {
-    if (!open) $('#home').classList.add('returning');
-    $('#home').hidden = open;
-    tell('');
-  },
-});
-const picker = bookPicker({ connect: () => setup.open(), tell });
+// Browser permission prompts can close the toolbar popup. Ask for the
+// private link only in the book tab, which stays open through the grant.
+const connect = () => openBook('', true).catch(tell);
+$('#connect-empty').onclick = connect;
+const picker = bookPicker({ connect, tell });
 function render(next = state) {
   if (!currentSnapshot(next, state)) return;
   const switched = next.activeBook !== state.activeBook;
@@ -305,7 +302,7 @@ function render(next = state) {
   state = next;
   picker(state);
   if (editor) editor.updateState(state);
-  $('#location').disabled = busy || !state.activeBook;
+  $('#location').disabled = !state.activeBook;
   renderSync();
   renderHealth();
   if (!updated) return;
@@ -320,7 +317,7 @@ function render(next = state) {
 }
 function renderSync() {
   const sync = $('#sync');
-  const where = busy ? 'Connecting…' : syncText(state) || (state.activeBook ? 'On this device' : '');
+  const where = syncText(state) || (state.activeBook ? 'On this device' : '');
   sync.textContent = state.readOnly ? 'Read only · ' + where : where;
   sync.dataset.tip = state.error || '';
   sync.dataset.offline = String(Boolean(state.error));
@@ -359,8 +356,8 @@ function pageSummary({ total, tagged, hidden }) {
 function siteSummary(enabled, reload, paused, known) {
   if (siteBusy) return enabled ? 'Turning off…' : 'Requesting site access…';
   if (siteError) return siteError;
-  if (!enabled) return hasAccess ? 'Tags off on this site' : 'Turn on to request site access';
-  if (reload) return 'Tagging paused · Reload needed';
+  if (!enabled) return hasAccess ? 'Tags off on this site' : 'This site can read tags you show here';
+  if (reload) return 'Copy any unsaved edits, then refresh this tab.';
   if (paused) return 'Tagging paused on this page';
   if (known) return pageSummary(counts);
   return timedOut ? 'Couldn’t check this page' : 'Checking this page…';
@@ -368,15 +365,13 @@ function siteSummary(enabled, reload, paused, known) {
 function renderHealth() {
   const enabled = Boolean(siteURL && sites[siteURL.origin]);
   const current = enabled && health?.origin === siteURL.origin ? health : null;
-  const reload = reloadNeeded || current?.status === 'reload';
+  const reload = current?.status === 'reload';
   const paused = current?.status === 'stale';
-  $('#adapter-warning').hidden = !reload;
-  $('#appearance').hidden = reloadNeeded;
   $('#site-toggle').setAttribute('aria-checked', String(enabled));
   $('#site-toggle').disabled = siteBusy;
   $('#site-toggle').setAttribute('aria-busy', String(siteBusy));
   $('#site-toggle').dataset.tip = enabled ? 'Show the website originals again' : 'Allow 0xtagger to show tags on this site';
-  watchPage(current?.status === 'ready' && !reload);
+  watchPage(current?.status === 'ready');
   const known = counts && counts.book === state.activeBook;
   const checking = enabled && !paused && !reload && !known && !siteBusy;
   if (!checking) {
@@ -393,25 +388,25 @@ function renderHealth() {
   $('#retry').hidden = !enabled || reload || !(paused || timedOut || siteError);
   // Only a website that keeps names of its own has any to bring in, and only
   // once it has been turned on. Everywhere else the row is not there at all.
-  const offers = !reload && !state.readOnly && current?.imports && current.status === 'ready';
+  const offers = !state.readOnly && current?.imports && current.status === 'ready';
   $('#import-site').hidden = !offers;
-  $('#import-site').disabled = busy || siteBusy;
+  $('#import-site').disabled = siteBusy;
   if (offers) $('#import-site').textContent = `Import names from ${current.adapter}`;
 }
-async function openBook(query = '') {
+async function openBook(query = '', connect = false) {
   const page = chrome.runtime.getURL('book.html');
   // The book opens on what was being searched, so "19 more" means these
   // nineteen rather than everything.
-  const url = query ? `${page}?q=${encodeURIComponent(query)}` : page;
+  const url = connect ? page + '#connect' : query ? `${page}?q=${encodeURIComponent(query)}` : page;
   // documentUrls matches whole URLs, and this one may carry a query, so the
   // book tab is found by its page rather than by a pattern.
   const open = await chrome.runtime.getContexts({ contextTypes: ['TAB'] });
   const book = open.find(context => context.documentUrl?.startsWith(page));
   if (book) {
+    // Send the intent before switching tabs, which can dismiss this popup.
+    if (query || connect) bookRequests.postMessage({ tabId: book.tabId, query, connect });
     await chrome.tabs.update(book.tabId, { active: true });
     await chrome.windows.update(book.windowId, { focused: true });
-    // Reusing the live page keeps an unfinished edit or import review intact.
-    if (query) bookSearch.postMessage({ tabId: book.tabId, query });
   } else await chrome.tabs.create({ url });
 }
 async function enable(enabled) {
@@ -502,7 +497,6 @@ document.addEventListener('keydown', event => {
   else if (!$('#home').hidden && $('#lookup').value) { event.preventDefault(); returnToSearch(); }
 });
 $('#lookup-clear').onclick = () => returnToSearch(true);
-$('#reload').onclick = () => chrome.runtime.reload();
 $('#retry').onclick = async () => {
   const button = $('#retry');
   button.disabled = true;
@@ -534,19 +528,13 @@ $('#import-site').onclick = async () => {
   if (button.disabled) return;
   button.disabled = true; tell('');
   try {
-    const result = await rpc({ type: 'Harvest', tabId: tab.id });
+    const result = await rpc({ type: 'Harvest', tabId: tab.id, origin: siteURL.origin });
     if (!result.count) tell('This website is keeping no names to bring in.');
     else { await openBook(); window.close(); }
   } catch (error) { tell(error); }
   finally { button.disabled = false; }
 };
-const appearance = appearancePanel({
-  tell,
-  onReloadNeeded(needed) {
-    reloadNeeded = needed;
-    renderHealth();
-  },
-});
+const appearance = appearancePanel(tell);
 
 tooltips();
 watchBook(() => state, render);

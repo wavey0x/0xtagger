@@ -1,6 +1,6 @@
 html { overflow-x: clip; }
 body { width: 356px; background: var(--0xtagger-panel); }
-#home,#look,#server { padding: 12px 16px 16px; border: none; box-shadow: none; border-radius: 0; }
+#home,#look { padding: 12px 16px 16px; border: none; box-shadow: none; border-radius: 0; }
 #home { padding-bottom: 0; }
 #editor-host { display: block; }
 #message:not(:empty) { padding: 10px 16px; margin: 0; }
@@ -16,10 +16,8 @@ body { width: 356px; background: var(--0xtagger-panel); }
 #site-name { display: block; overflow-wrap: anywhere; font-size: 14px; font-weight: 650; }
 #site-status { margin-top: 1px; }
 #site-status.tagged::before { content: ''; display: inline-block; width: 6px; height: 6px; margin: 0 5px 1px 0; border-radius: 100%; background: var(--0xtagger-accent); }
-#site-status.warning,#sync[data-offline="true"],#adapter-warning { color: var(--0xtagger-warning); }
-#adapter-warning { margin: 10px 0; font-size: 12px; }
-#adapter-warning p { margin: 0; }
-#adapter-warning button,.site .quiet { font-size: 12px; padding: 6px; margin: 2px 0 0 -6px; }
+#site-status.warning,#sync[data-offline="true"] { color: var(--0xtagger-warning); }
+.site .quiet { font-size: 12px; padding: 6px; margin: 2px 0 0 -6px; }
 .site .quiet { margin-left: 22px; }
 .book-line { display: flex; align-items: center; gap: 8px; margin: 0 -16px; padding: 8px 18px; border-top: 1px solid var(--0xtagger-line); background: var(--0xtagger-soft); anchor-name: --footer; }
 .current-book { position: relative; min-width: 0; flex: 1; display: grid; grid-template-columns: 18px minmax(0, 1fr); column-gap: 10px; padding: 5px 7px; margin-left: -7px; border-radius: 8px; }
@@ -39,6 +37,9 @@ body { width: 356px; background: var(--0xtagger-panel); }
 #lookup-clear svg { width: 15px; height: 15px; }
 #lookup-result:not(:empty) { margin-top: 10px; }
 .lookup-hint { margin: 0; color: var(--0xtagger-muted); font-size: 12px; }
+.finder:has(#connect-empty:not([hidden])) { display: grid; grid-template-columns: 1fr auto; align-items: center; }
+.finder .search-field { grid-column: 1 / -1; }
+#connect-empty { padding: 6px; margin: 5px -6px -5px 0; font-size: 12px; }
 .lookup-list,.lookup-detail { display: grid; grid-template-columns: minmax(0,1fr); margin: 0 -6px; gap: 2px; overflow: auto; max-height: 330px; overscroll-behavior: contain; scrollbar-width: thin; }
 .lookup-row { display: flex; align-items: center; border-radius: 9px; }
 .lookup-row:hover { background: var(--0xtagger-soft); }

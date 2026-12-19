@@ -1,5 +1,4 @@
-import { alreadyNamed, difference, findRecord, isLoopback, matchesDraft, normalizeDescription, normalizeTags, normalizeScope, normalizeSource, parseAddress, recordKey, validateImport } from './shared.js';
-import { createRecords } from './records.js';
+import { alreadyNamed, difference, findRecord, indexBook, isLoopback, matchesDraft, normalizeAPI, normalizeDescription, normalizeTags, normalizeScope, normalizeSource, parseAddress, validKey, validateImport } from './shared.js';
 import { createServerBook } from './stores/server.js';
 
 const MAX_NAME = 40;
@@ -9,18 +8,17 @@ const syncKey = id => `sync:${id}`;
 const PULL_FLOOR = 60000;
 const erase = (address, scope) => ({ address, scope, tags: [] });
 
-// Books are named things people switch between. Where a book is kept is a
-// property of that book, chosen once when it is made, so nothing below ever
-// moves a book: switching is only ever switching.
-//
-// Every book's records are held here, in one place: for a book kept on this
-// device that is the book, and for one kept on a server it is the copy that
-// keeps tagging working when the server cannot be reached. A write goes to the
-// server first, if there is one, and then to the copy, which stores exactly
-// what the server confirmed.
-export function createStore({ storage, hostedBook, fetch: fetcher, notify = () => {}, now = Date.now,
-  uuid = () => crypto.randomUUID(), indexedDB, keyRange }) {
-  const local = hostedBook ? null : createRecords({ indexedDB, keyRange, now });
+function checkStorage(where) {
+  if (where?.kind === 'device') return;
+  if (where?.kind !== 'server') throw new Error('Choose where to keep this book.');
+  if (!validKey(where.token) || !where.url || normalizeAPI(where.url) !== where.url) {
+    throw new Error('Use a complete private link for this book.');
+  }
+}
+
+// Only the extension supplies local storage. Hosted books stay in this tab.
+export function createStore({ storage, local, hostedBook, fetch: fetcher, notify = () => {}, now = Date.now,
+  uuid = () => crypto.randomUUID() }) {
   let books = [];
   let active = null;
   let remote = null;
@@ -95,27 +93,37 @@ export function createStore({ storage, hostedBook, fetch: fetcher, notify = () =
     if (remote && storage) await storage.set({ [syncKey(active)]: { mark, syncedAt, pending: needsRefresh } });
   }
 
-  // A write to a server that may already have landed is never simply sent
-  // again. The whole book is read first and the copy kept here made to say
-  // what it says, so the caller decides against what the server really holds.
-  async function reconcile() {
-    const answer = await remote.load();
-    const changes = answer.records ? difference(records, answer.records) : [];
-    if (changes.length) {
-      await cacheChanges(changes);
-      records = answer.records;
-    }
-    mark = answer.mark ?? mark;
-    syncedAt = now();
-    pulledAt = now();
-    needsRefresh = false;
+  // A partial update cannot certify the rest of the snapshot. Invalidate its
+  // ETag before sending the write, including across worker restarts.
+  async function beginWrite() {
+    mark = null;
+    needsRefresh = true;
     await saveSync();
   }
 
-  // The book being left, counted while its records are still in hand. A view
-  // offers to carry these into a book that opens with nothing in it, and reads
-  // them again at the moment it does — a count is enough to decide by, and a
-  // held copy would be a copy of how things were.
+  // Refresh and recovery after an interrupted write use the same snapshot.
+  async function readBook() {
+    const rebuild = remote && unreadable;
+    const answer = remote ? await remote.load(rebuild || needsRefresh ? null : mark) : await local.load(active);
+    if (rebuild) ({ revision } = await local.drop(active));
+    const changes = answer.records ? difference(records, answer.records) : [];
+    if (changes.length) {
+      if (remote) await cacheChanges(changes);
+      else revision = answer.revision;
+      records = answer.records;
+    }
+    const updated = changes.length > 0 || error !== null || unreadable;
+    if (remote) {
+      mark = answer.mark;
+      syncedAt = pulledAt = now();
+      needsRefresh = false;
+      await saveSync();
+    }
+    error = null;
+    unreadable = false;
+    return updated;
+  }
+
   const leaving = () => (entry(active) ? { id: active, count: records.length } : null);
 
   async function open(id) {
@@ -146,22 +154,26 @@ export function createStore({ storage, hostedBook, fetch: fetcher, notify = () =
     if (hostedBook) {
       active = hostedBook.url;
       books = [{ id: active, name: 'Address book', storage: { kind: 'server', ...hostedBook } }];
-      remote = server(books[0]);
+      remote = createServerBook({ ...hostedBook, fetch: fetcher });
       return;
     }
     const saved = await storage.get(['books', 'activeBook']);
-    books = Array.isArray(saved.books) ? saved.books.filter(item => item?.id && item?.name && item?.storage?.kind) : [];
-    if (!books.length) {
-      // Everyone starts with a book, so tagging works before anything is set up.
-      books = [{ id: uuid(), name: 'default', storage: { kind: 'device' } }];
-      active = books[0].id;
+    if (saved.books === undefined && saved.activeBook === undefined) {
+      active = uuid();
+      books = [{ id: active, name: 'My tags', storage: { kind: 'device' } }];
       await saveBooks();
+    } else {
+      books = saved.books;
+      if (!Array.isArray(books) || books.some(item => !item?.id || !item.name) ||
+          new Set(books.map(item => item.id)).size !== books.length || !entry(saved.activeBook)) {
+        throw new Error('The saved list of address books is invalid.');
+      }
+      for (const item of books) checkStorage(item.storage);
+      active = saved.activeBook;
     }
-    await open(entry(saved.activeBook) ? saved.activeBook : books[0].id);
+    await open(active);
   }
 
-  // A pull answers with the time it got, which is the one thing a view that
-  // asked for it cannot learn from an announcement that never comes.
   function refresh() {
     const started = active;
     if (pull && pull.book === started) return pull.promise;
@@ -170,34 +182,11 @@ export function createStore({ storage, hostedBook, fetch: fetcher, notify = () =
       const held = records;
       const wasReadOnly = remote?.readOnly;
       try {
-        // A copy that could not be read proves nothing about what it held, so
-        // "unchanged since your mark" is not an answer it can use: the whole
-        // book is asked for, and the copy is rebuilt from it rather than
-        // patched around whatever row refused to load.
-        const rebuild = Boolean(remote) && unreadable;
-        const answer = remote ? await remote.load(rebuild ? null : mark) : await local.load(started);
-        if (active !== started) return { syncedAt };
-        pulledAt = now();
-        if (rebuild) ({ revision } = await local.drop(started));
-        // Only what differs is written, and a book that came back saying what
-        // the copy already says is not news: no revision, no broadcast, no page
-        // repainted for nothing.
-        const changes = answer.records ? difference(records, answer.records) : [];
-        if (changes.length) {
-          if (remote) await cacheChanges(changes);
-          else revision = answer.revision;
-          records = answer.records;
-        }
-        // Only once the copy says what the mark says: a mark kept for a write
-        // that failed would have every later pull answered "nothing changed".
-        if (remote) mark = answer.mark ?? mark;
-        const healed = error !== null || unreadable;
-        needsRefresh = false;
-        if (remote) { syncedAt = now(); await saveSync(); }
-        error = null;
-        unreadable = false;
-        if (!changes.length && !healed && remote?.readOnly === wasReadOnly) return { syncedAt };
+        const updated = await readBook();
+        if (!updated && remote?.readOnly === wasReadOnly) return { syncedAt };
       } catch (failure) {
+        // The hosted UI must distinguish a refused sign-in from an outage.
+        if (hostedBook && failure.status === 401) throw failure;
         // A repeated failure is quiet unless records changed before a later
         // step failed, such as recording the sync metadata.
         if (error === failure.message && records === held && remote?.readOnly === wasReadOnly) return { syncedAt };
@@ -239,8 +228,7 @@ export function createStore({ storage, hostedBook, fetch: fetcher, notify = () =
 
   // Making a book is the only moment its storage is chosen.
   async function add({ name, storage: where }) {
-    if (!where || (where.kind !== 'device' && where.kind !== 'server')) throw new Error('Choose where to keep this book.');
-    if (where.kind === 'server' && (!where.url || !where.token)) throw new Error('Paste the private connection link for this book.');
+    checkStorage(where);
     const outcome = await serial(async () => {
       // A server already in the books is one to open, not one to add again —
       // asked here, inside the queue, because two views asking at once would
@@ -280,7 +268,7 @@ export function createStore({ storage, hostedBook, fetch: fetcher, notify = () =
       needsRefresh = false;
       unreadable = false;
       // The new book was just read to make it; reading it again proves nothing.
-      records = held.filter(Boolean);
+      records = held;
       mark = answer.mark;
       pulledAt = now();
       syncedAt = candidate ? now() : null;
@@ -325,52 +313,29 @@ export function createStore({ storage, hostedBook, fetch: fetcher, notify = () =
     });
   }
 
-  // Addresses carried in from a file land in the book that is open, replacing
-  // any tags already held for the same address on the same network. One file
-  // is one decision, so it is one write: all of it lands or none of it does.
-  // `book` is the one the names were reviewed against. A review is a decision
-  // about a particular book, so it is checked again here: switching books
-  // between reading the screen and confirming it must not quietly redirect the
-  // write, the same way an open editor refuses to save into a book it was not
-  // opened on.
-  async function merge(incoming, book = active) {
+  // Bind the review to its book. Recheck for new names just before writing.
+  async function merge(incoming, book) {
     const wanted = validateImport(incoming);
-    // Nothing to add is not a write. It costs no request, no transaction and
-    // no revision, and the view says so rather than claiming an import.
     if (!wanted.length) return { added: 0 };
     return serial(async () => {
       if (book !== active) throw new Error('You switched address books. Review these names again.');
       if (unreadable) throw new Error('This address book could not be read, so nothing was added to it.');
-      // An import that may already have landed is checked, never repeated: the
-      // same reasoning as a single save, and the same machinery.
       if (remote && needsRefresh) {
-        await reconcile();
+        await readBook();
         changed();
       }
       requireWriter();
-      const index = new Map(records.map(item => [recordKey(item.address, item.scope), item]));
-      // What was reviewed was an absence: every one of these was a name the
-      // book did not have. A save landing in between makes that review stale,
-      // so it is read again rather than written over.
-      const taken = wanted.filter(draft => alreadyNamed(index, draft));
-      if (taken.length) {
+      const index = indexBook(records);
+      if (wanted.some(draft => alreadyNamed(index, draft))) {
         const stale = new Error('Some names changed. Review and import again.');
         stale.status = 409;
         throw stale;
       }
-      // Versions belong to the receiving book, and a file never carries one.
-      const drafts = wanted;
       let saved;
       if (remote) {
-        needsRefresh = true;
-        await saveSync();
-        // Named as the new records they were reviewed as being, and checked
-        // against a name standing on every network as well — the copy held
-        // here can be out of date, and only the server can answer both at the
-        // same instant. A server already given one of them refuses the batch.
+        await beginWrite();
         try {
-          saved = await remote.putMany(drafts.map(draft =>
-            ({ ...draft, version: null, only_if_unnamed: true })));
+          saved = await remote.put(wanted.map(draft => ({ ...draft, version: null, only_if_unnamed: true })));
         } catch (failure) {
           if (failure.status === 401 || failure.status === 403) {
             needsRefresh = false;
@@ -383,13 +348,9 @@ export function createStore({ storage, hostedBook, fetch: fetcher, notify = () =
         needsRefresh = false;
         await saveSync();
       } else {
-        ({ records: saved, revision } = await local.write(active, drafts));
+        ({ records: saved, revision } = await local.write(active, wanted));
       }
-      saved.forEach((record, at) => {
-        const key = recordKey(drafts[at].address, drafts[at].scope);
-        if (record) index.set(key, record); else index.delete(key);
-      });
-      records = [...index.values()];
+      records = records.concat(saved);
       changed();
       return { added: wanted.length };
     });
@@ -418,7 +379,7 @@ export function createStore({ storage, hostedBook, fetch: fetcher, notify = () =
       if (unreadable) throw new Error('This address book could not be read, so nothing was saved over it.');
       // A write that may already have landed is checked, never simply repeated.
       if (remote && needsRefresh) {
-        await reconcile();
+        await readBook();
         const latest = findRecord(records, address, scope);
         if ((latest?.version || null) !== version) {
           // The book already holds what this draft asks for, so the interrupted
@@ -432,11 +393,11 @@ export function createStore({ storage, hostedBook, fetch: fetcher, notify = () =
         }
       }
       requireWriter();
-      if (remote) { needsRefresh = true; await saveSync(); }
+      if (remote) await beginWrite();
       let saved;
       try {
         if (remote) {
-          saved = await remote.put({ address, scope, tags, version, source, description });
+          [saved] = await remote.put([{ address, scope, tags, version, source, description }]);
           await cacheChanges([saved || erase(address, scope)]);
         } else {
           ({ record: saved, revision } = await local.save(started, { address, scope, tags, version, source, description }));

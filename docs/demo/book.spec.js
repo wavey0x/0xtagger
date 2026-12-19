@@ -73,9 +73,9 @@ test('capture lookup, editing and appearance in a disposable extension profile',
     const popup = context.pages()[0];
     await popup.goto(new URL('popup.html', worker.url()).href);
     await popup.evaluate(async records => {
-      const { rpc } = await import('./ui.js');
-      await rpc({ type: 'AddBook', name: 'Personal', storage: { kind: 'device' } });
-      await rpc({ type: 'Import', records });
+      const { rpc } = await import('./shared.js');
+      const { book } = await rpc({ type: 'AddBook', name: 'Personal', storage: { kind: 'device' } });
+      await rpc({ type: 'Import', book, records });
     }, wallets);
     const capture = async name => {
       await popup.mouse.move(1, 1);

@@ -1,12 +1,13 @@
 import { TAG_COLORS, TAG_SWATCHES, fromHue, hueOf, isTagColor, tagPalette } from './colors.js';
 import { DEFAULT_LOOK, TAG_STYLES, TAG_WEIGHTS, normalizeLook, tagAppearance } from './look.js';
 import { TAG_ICON, COPIED_ICON, CHEVRON_ICON } from './icons.js';
-import { $, rpc } from './ui.js';
+import { rpc } from './shared.js';
+import { $ } from './ui.js';
 
 const colors = { ...TAG_SWATCHES, ...TAG_COLORS };
-const same = (a, b) => Object.keys(DEFAULT_LOOK).every(key => a[key] === b?.[key]);
+const same = (a, b) => Object.keys(DEFAULT_LOOK).every(key => a[key] === b[key]);
 
-export function appearancePanel({ tell, onReloadNeeded }) {
+export function appearancePanel(tell) {
   const panel = $('#look'), hue = $('#look-hue'), hex = $('#look-hex');
   let saved = DEFAULT_LOOK;
   let look = saved;
@@ -83,27 +84,17 @@ export function appearancePanel({ tell, onReloadNeeded }) {
     $('#hex-error').hidden = true;
   }
 
-  // An unpacked popup can be newer than its running worker. Never silently
-  // replace part of the person's choice when that worker cannot store it.
   function receive(value) {
-    const normalized = normalizeLook(value);
-    const missing = !same(normalized, value);
-    $('#appearance').disabled = missing;
-    if (missing && !panel.hidden) close();
-    onReloadNeeded(missing);
-    if (!missing) {
-      saved = look = normalized;
-      render();
-    }
+    saved = look = value;
+    $('#appearance').disabled = false;
   }
   async function choose(change) {
     const submitted = look = normalizeLook({ ...look, ...change });
     tell('');
     render();
     try {
-      const result = await rpc({ type: 'Look', look: submitted });
-      if (submitted === look) receive(result?.look);
-      else if (same(submitted, result?.look)) saved = submitted;
+      await rpc({ type: 'Look', look: submitted });
+      saved = submitted;
     } catch (error) {
       if (submitted !== look) return;
       look = saved;

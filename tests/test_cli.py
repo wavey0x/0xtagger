@@ -9,10 +9,9 @@ from pathlib import Path
 import pytest
 
 import oxtagger_cli as cli
+from fixture_book import ADDRESS, TOKEN, fixture_book, put
 
-ADDRESS = '0x' + 'ab' * 20
 OTHER = '0x' + 'cd' * 20
-TOKEN = 'test-only-token'
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -24,18 +23,12 @@ def elsewhere(tmp_path, monkeypatch):
     monkeypatch.delenv('CREDENTIALS_DIRECTORY', raising=False)
 
 
-def configure(**settings):
-    path = cli.config_home()
-    path.mkdir(parents=True, exist_ok=True)
-    (path / 'config.json').write_text(json.dumps(settings))
-
-
-def keep_token(token=TOKEN, mode=0o600):
-    path = cli.config_home()
-    path.mkdir(parents=True, exist_ok=True)
-    (path / 'key').write_text(token + '\n')
-    (path / 'key').chmod(mode)
-    return path / 'key'
+def configure(book_url='http://127.0.0.1:8712', token=TOKEN, mode=0o600):
+    path = cli.config_home() / 'private-link'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'{book_url}#key={token}\n')
+    path.chmod(mode)
+    return path
 
 
 @pytest.fixture
@@ -45,7 +38,6 @@ def served():
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-    keep_token()
     body = {'records': []}
 
     class Handler(BaseHTTPRequestHandler):
@@ -72,18 +64,26 @@ def served():
     httpd.shutdown()
 
 
-def test_a_book_must_be_configured_and_reached_over_https():
-    with pytest.raises(SystemExit) as refused:
-        cli.lookup([ADDRESS])
-    assert str(cli.config_home() / 'config.json') in str(refused.value)
+def test_unconnected_lookup_reports_local_setup_outside_the_checkout(tmp_path):
+    """An agent uses the installed modules, without the checkout on its import path."""
+    answer = subprocess.run(
+        [sys.executable, '-I', '-m', 'oxtagger_cli', 'lookup', '--find', 'Treasury', '--json'],
+        cwd=tmp_path, capture_output=True, text=True)
+    assert answer.returncode == 1
+    assert answer.stdout == ''
+    assert 'No saved CLI connection' in answer.stderr
+    assert str(cli.config_home() / 'private-link') in answer.stderr
+    assert '0xtagger connect' in answer.stderr
 
+
+def test_a_remote_book_must_be_reached_over_https():
     configure(book_url='http://electro.example/0xtagger')
     with pytest.raises(SystemExit) as refused:
         cli.lookup([ADDRESS])
     assert 'not https' in str(refused.value)
 
     configure(book_url='https://electro.example/0xtagger/')
-    assert cli.book_url() == 'https://electro.example/0xtagger'
+    assert cli.connection() == ('https://electro.example/0xtagger', TOKEN)
 
 
 def test_a_pasted_connect_link_is_not_a_book_url():
@@ -95,26 +95,26 @@ def test_a_pasted_connect_link_is_not_a_book_url():
                 f'https://electro.example/0xtagger?key={secret}']:
         configure(book_url=raw)
         with pytest.raises(cli.Unconfigured) as refused:
-            cli.book_url()
+            cli.connection()
         assert secret not in str(refused.value)
 
     configure(book_url='https:///0xtagger')
     with pytest.raises(cli.Unconfigured) as refused:
-        cli.book_url()
+        cli.connection()
     assert 'names no host' in str(refused.value)
 
 
 def test_a_reply_this_program_cannot_read_is_not_a_book(served, capsys):
     """A record with no name would raise on the way to being printed, so a
     snapshot we do not understand is an outage, not an address without a tag."""
-    for records in [[{'address': ADDRESS, 'scope': 'global', 'tags': []}],
-                    [{'address': ADDRESS, 'scope': 'global'}],
-                    [{'address': ADDRESS, 'scope': 'global', 'tags': [7]}],
-                    [{'scope': 'global', 'tags': ['Treasury']}],
-                    ['not a record']]:
+    valid = {'address': ADDRESS, 'scope': 'global', 'tags': ['X'], 'version': 'one'}
+    for records in [[dict(valid, tags=[])], [dict(valid, tags=['x' * 81])], [dict(valid, tags=['A', 'a'])],
+                    [dict(valid, tags=[7])], [dict(valid, source='?')], [dict(valid, description='x' * 1025)],
+                    [dict(valid, address='junk')], [dict(valid, scope='nonsense')], [dict(valid, version='')],
+                    [valid, valid], ['not a record']]:
         configure(book_url=served({'records': records}))
         with pytest.raises(cli.Unavailable):
-            cli.records_of(cli.book_url())
+            cli.records_of(*cli.connection())
         assert cli.lookup([ADDRESS]) == 2
         printed = capsys.readouterr()
         assert 'not a 0xtagger book' in printed.err
@@ -133,38 +133,33 @@ def test_an_invalid_port_does_not_repeat_what_was_configured(capsys):
     assert secret not in capsys.readouterr().err
 
 
-def test_a_record_naming_no_address_or_scope_is_not_readable():
-    """A junk address would print as a short form of junk under --find."""
-    assert not cli.readable({'address': 'not-an-address', 'scope': 'global', 'tags': ['X']})
-    assert not cli.readable({'address': ADDRESS, 'scope': 'nonsense', 'tags': ['X']})
-    assert cli.readable({'address': ADDRESS, 'scope': 'eip155:8453', 'tags': ['X']})
-    # What the reader has no business judging.
-    assert cli.readable({'address': ADDRESS, 'scope': 'global', 'tags': ['x' * 200]})
-    assert cli.readable({'address': ADDRESS, 'scope': 'global', 'tags': ['X'],
-                         'source': 'some:future-source'})
-
-
 def test_a_snapshot_it_can_read_is_reported(served, capsys):
     configure(book_url=served({'records': [
-        {'address': ADDRESS, 'scope': 'global', 'tags': ['Treasury']}]}))
+        {'address': ADDRESS, 'scope': 'global', 'tags': ['Treasury'], 'version': 'one', 'source': 'some:source'}]}))
     assert cli.lookup([ADDRESS]) == 0
     assert 'Treasury' in capsys.readouterr().out
 
 
 def test_service_credential_is_preferred_over_interactive_file(tmp_path, monkeypatch):
-    keep_token('interactive')
+    configure()
     directory = tmp_path / 'credentials'
     directory.mkdir()
     monkeypatch.setenv('CREDENTIALS_DIRECTORY', str(directory))
     with pytest.raises(cli.Unconfigured):
-        cli.client_key()
+        cli.connection()
+    url = 'https://service.example'
+    monkeypatch.setenv('OXTAGGER_BOOK_URL', url)
+    with pytest.raises(cli.Unconfigured, match='service key') as refused:
+        cli.connection()
+    assert '0xtagger connect' not in str(refused.value)
     path = directory / '0xtagger-key'
-    path.write_text('service')
+    key = 'service'.ljust(43, 'A')
+    path.write_text(key)
     path.chmod(0o440)
-    assert cli.client_key() == 'service'
+    assert cli.connection() == (url, key)
     path.chmod(0o444)
     with pytest.raises(cli.Unconfigured, match='readable by others'):
-        cli.client_key()
+        cli.connection()
 
 
 def test_a_url_that_cannot_be_parsed_is_a_misconfiguration_not_an_outage():
@@ -175,55 +170,47 @@ def test_a_url_that_cannot_be_parsed_is_a_misconfiguration_not_an_outage():
                 f'https://[oops/0xtagger#key={secret}']:
         configure(book_url=raw)
         with pytest.raises(cli.Unconfigured) as refused:
-            cli.book_url()
+            cli.connection()
         assert secret not in str(refused.value)
         with pytest.raises(SystemExit) as exit_code:
             cli.lookup([ADDRESS])
         assert exit_code.value.code != 2
 
 
-def test_the_environment_overrides_the_configured_book(monkeypatch):
-    configure(book_url='https://electro.example/0xtagger')
-    monkeypatch.setenv('OXTAGGER_BOOK_URL', 'http://127.0.0.1:8712')
-    assert cli.book_url() == 'http://127.0.0.1:8712'
-
-
-def test_a_book_url_that_is_not_json_is_refused_clearly():
-    path = cli.config_home()
-    path.mkdir(parents=True, exist_ok=True)
-    (path / 'config.json').write_text('{ not json')
-    with pytest.raises(cli.Unconfigured) as refused:
-        cli.book_url()
-    assert 'not valid JSON' in str(refused.value)
+def test_a_url_override_cannot_redirect_an_interactive_key(book, monkeypatch):
+    monkeypatch.setenv('OXTAGGER_BOOK_URL', 'https://other.example')
+    with pytest.raises(SystemExit, match='service credential'):
+        cli.lookup([ADDRESS])
+    assert book.sent == []
 
 
 def test_writing_needs_a_token_and_refuses_one_others_can_read():
     with pytest.raises(cli.Unconfigured) as refused:
-        cli.client_key()
-    assert str(cli.config_home() / 'key') in str(refused.value)
+        cli.connection()
+    assert str(cli.config_home() / 'private-link') in str(refused.value)
 
-    path = keep_token(mode=0o644)
+    path = configure(mode=0o644)
     with pytest.raises(cli.Unconfigured) as refused:
-        cli.client_key()
+        cli.connection()
     assert 'readable by others' in str(refused.value)
     # Whatever is said about the file, the secret itself is never in it.
     assert TOKEN not in str(refused.value)
 
     path.chmod(0o600)
-    assert cli.client_key() == TOKEN
+    assert cli.connection()[1] == TOKEN
 
 
 def test_an_empty_token_file_is_not_a_credential():
-    keep_token(token='')
+    configure(token='')
     with pytest.raises(cli.Unconfigured) as refused:
-        cli.client_key()
-    assert 'is empty' in str(refused.value)
+        cli.connection()
+    assert 'complete private link' in str(refused.value)
 
 
 def test_an_unavailable_book_is_never_an_answer(monkeypatch, capsys):
     configure(book_url='https://electro.example/0xtagger')
 
-    def unreachable(url):
+    def unreachable(url, token):
         raise cli.Unavailable('electro.example could not be reached')
 
     monkeypatch.setattr(cli, 'records_of', unreachable)
@@ -237,7 +224,7 @@ def test_an_unavailable_book_is_never_an_answer(monkeypatch, capsys):
 def test_an_unavailable_book_carries_no_results_key(monkeypatch, capsys):
     configure(book_url='https://electro.example/0xtagger')
 
-    def unreachable(url):
+    def unreachable(url, token):
         raise cli.Unavailable('electro.example could not be reached')
 
     monkeypatch.setattr(cli, 'records_of', unreachable)
@@ -245,10 +232,18 @@ def test_an_unavailable_book_carries_no_results_key(monkeypatch, capsys):
     assert 'results' not in json.loads(capsys.readouterr().out)
 
 
-def test_a_name_on_another_chain_is_an_aside_not_an_answer():
-    records = [{'address': ADDRESS, 'scope': 'eip155:8453', 'tags': ['Payroll']}]
-    rows = cli.look_up(records, ADDRESS, '1')
-    assert rows == [{'address': ADDRESS, 'found': False, 'elsewhere': ['Base']}]
+def test_multiple_lookups_keep_input_order_and_prefer_the_requested_scope(book, capsys):
+    cli.add([f'{ADDRESS}=Global', f'{OTHER}=Other'])
+    cli.add(['--chain', '1', f'{ADDRESS}=Ethereum'])
+    third = '0x' + 'ef' * 20
+    cli.add(['--chain', '8453', f'{third}=Payroll'])
+    capsys.readouterr()
+    assert cli.lookup([third, OTHER, ADDRESS, ADDRESS.upper(), '--chain', '1', '--json']) == 0
+    rows = json.loads(capsys.readouterr().out)['results']
+    assert rows[0] == {'address': third, 'found': False, 'elsewhere': ['Base']}
+    assert [row['label'] for row in rows[1:]] == ['Other', 'Ethereum']
+    assert cli.lookup([ADDRESS, '--json']) == 0
+    assert [row['label'] for row in json.loads(capsys.readouterr().out)['results']] == ['Global', 'Ethereum']
 
 
 def test_only_serve_pays_for_the_web_framework():
@@ -269,7 +264,6 @@ def book(monkeypatch, tmp_path):
     """The real app, reached the way the command reaches it, counting requests
     and keeping every header the command chose to send."""
     from fastapi.testclient import TestClient
-    from fixture_book import fixture_book
 
     client = TestClient(fixture_book(tmp_path / 'book.sqlite3'))
     sent = []
@@ -282,16 +276,13 @@ def book(monkeypatch, tmp_path):
         return answer.status_code, answer.json()
 
     monkeypatch.setattr(cli, 'request', request)
-    configure(book_url='http://127.0.0.1:8712')
-    keep_token()
+    configure()
     client.sent = sent
     return client
 
 
 def test_lookup_sends_the_key_on_the_first_request(book, capsys):
-    saved = book.put(f'/tags/global/{ADDRESS}',
-                     headers={'Authorization': f'Bearer {TOKEN}'},
-                     json={'tags': ['Treasury'], 'version': None})
+    saved = put(book, ['Treasury'])
     assert saved.status_code == 200
     assert cli.lookup([ADDRESS]) == 0
     assert 'Treasury' in capsys.readouterr().out
@@ -299,20 +290,20 @@ def test_lookup_sends_the_key_on_the_first_request(book, capsys):
         ('GET', {'Authorization': f'Bearer {TOKEN}'})]
 
 
-def test_lookup_requires_a_private_key_file_before_sending(book):
-    path = cli.config_home() / 'key'
+def test_lookup_requires_a_private_link_before_sending(book):
+    path = cli.config_home() / 'private-link'
     path.chmod(0o644)
     with pytest.raises(SystemExit, match='readable by others'):
         cli.lookup([ADDRESS])
     path.unlink()
-    with pytest.raises(SystemExit, match='book key'):
+    with pytest.raises(SystemExit, match='No saved CLI connection'):
         cli.lookup([ADDRESS])
     assert book.sent == []
 
 
 def test_lookup_stops_after_a_rejected_token(book, monkeypatch, capsys):
-    wrong = 'test-only-wrong-token'
-    keep_token(wrong)
+    wrong = 'test-only-wrong-token'.ljust(43, 'A')
+    configure(token=wrong)
     assert cli.lookup([ADDRESS, '--json']) == 2
     printed = capsys.readouterr()
     assert 'book answered 401' in printed.err
@@ -463,7 +454,7 @@ def test_a_chain_add_creates_a_more_specific_record_beside_a_global_name(book):
     assert cli.add(['--chain', '1', f'{ADDRESS}=Balancer Vault']) == 0
     assert {(address, scope) for address, scope in held(book)} == {
         (ADDRESS, 'global'), (ADDRESS, 'eip155:1')}
-    assert cli.look_up(list(held(book).values()), ADDRESS, '1')[0]['label'] == 'Balancer Vault'
+    assert cli.look_up(cli.records_of(*cli.connection()), ADDRESS, '1')[0]['label'] == 'Balancer Vault'
     assert writes(book) == 1
 
 
@@ -473,18 +464,14 @@ def test_a_chain_name_keeps_precedence_when_a_global_one_is_added(book):
     records = held(book)
     assert records[(ADDRESS, 'eip155:1')]['tags'] == ['Balancer Vault']
     assert records[(ADDRESS, 'global')]['tags'] == ['Known entity wallet']
-    # What a lookup for that chain reports is still the chain's name.
-    snapshot = list(records.values())
-    assert cli.look_up(snapshot, ADDRESS, '1')[0]['label'] == 'Balancer Vault'
+    assert cli.look_up(cli.records_of(*cli.connection()), ADDRESS, '1')[0]['label'] == 'Balancer Vault'
 
 
 def test_add_retries_only_the_items_not_at_capacity_and_returns_three(book, capsys):
-    from server import MAX_TAGS
+    from book_data import MAX_TAGS
     # One free slot is not enough for both new names. An existing candidate
     # must be reported as present, not as a capacity omission.
-    book.put(f'/tags/eip155:1/{ADDRESS}',
-             json={'tags': [f'Name {i}' for i in range(MAX_TAGS - 1)], 'version': None},
-             headers={'Authorization': f'Bearer {TOKEN}'})
+    put(book, [f'Name {i}' for i in range(MAX_TAGS - 1)], scope='eip155:1')
     book.sent.clear()
     assert cli.add(['--chain', '1', f'{ADDRESS}=Name 0', f'{ADDRESS}=New A',
                     f'{ADDRESS}=New B', f'{OTHER}=Payroll']) == 3
@@ -536,15 +523,15 @@ def test_a_lost_reply_does_not_claim_nothing_was_saved(book, monkeypatch, capsys
 
 
 def test_add_stops_before_the_request_without_a_token(book, capsys):
-    (cli.config_home() / 'key').unlink()
+    (cli.config_home() / 'private-link').unlink()
     with pytest.raises(SystemExit) as refused:
         cli.add(['--chain', '1', f'{ADDRESS}=Balancer Vault'])
-    assert str(cli.config_home() / 'key') in str(refused.value)
+    assert str(cli.config_home() / 'private-link') in str(refused.value)
     assert writes(book) == 0
 
 
 def test_add_reports_a_rejected_token_without_the_secret(book, monkeypatch, capsys):
-    keep_token('not-the-token')
+    configure(token='not-the-token'.ljust(43, 'A'))
     assert cli.add(['--chain', '1', f'{ADDRESS}=Balancer Vault']) == 2
     assert held(book) == {}
     printed = capsys.readouterr().err
@@ -563,10 +550,7 @@ def test_add_sends_a_bearer_header_and_never_an_origin(book):
 def test_global_signer_updates_preserve_aliases_sources_and_other_scopes(book, capsys):
     wavey = '0x' + 'ef' * 20
     worms = '0x' + '12' * 20
-    book.put(f'/tags/global/{ADDRESS}',
-             headers={'Authorization': f'Bearer {TOKEN}'},
-             json={'tags': ['Muderteeth', 'artist', 'MURDERTEETH'],
-                   'source': 'safe:page', 'version': None})
+    put(book, ['Muderteeth', 'artist', 'MURDERTEETH'], source='safe:page')
     cli.add(['--global', f'{OTHER}=Murderteeth', f'{wavey}=wavey4'])
     cli.add(['--chain', '1', f'{ADDRESS}=Network name'])
     assert cli.add(['--global', f'{worms}=worms signer']) == 0
@@ -633,9 +617,7 @@ def test_a_concurrent_edit_refuses_the_entire_rename_batch(book, monkeypatch, ca
 
     def concurrent(url, *, method='GET', **kwargs):
         if method == 'PUT':
-            book.put(f'/tags/global/{OTHER}',
-                     headers={'Authorization': f'Bearer {TOKEN}'},
-                     json={'tags': ['Edited elsewhere'], 'version': before[(OTHER, 'global')]['version']})
+            put(book, ['Edited elsewhere'], before[(OTHER, 'global')]['version'], address=OTHER)
         return send(url, method=method, **kwargs)
 
     monkeypatch.setattr(cli, 'request', concurrent)
@@ -684,13 +666,13 @@ def test_an_unconfirmed_rename_is_not_reported_or_retried(book, monkeypatch, cap
 
 
 def test_rename_needs_a_token_and_a_version_before_writing(book, monkeypatch):
-    (cli.config_home() / 'key').unlink()
-    with pytest.raises(SystemExit, match='book key'):
+    (cli.config_home() / 'private-link').unlink()
+    with pytest.raises(SystemExit, match='No saved CLI connection'):
         cli.rename(['--global', f'{ADDRESS}=New'])
     assert book.sent == []
-    keep_token()
-    monkeypatch.setattr(cli, 'records_of', lambda url: [
-        {'address': ADDRESS, 'scope': 'global', 'tags': ['Old']}])
+    configure()
+    monkeypatch.setattr(cli, 'request', lambda url, token: (200, {'records': [
+        {'address': ADDRESS, 'scope': 'global', 'tags': ['Old']}]}))
     assert cli.rename(['--global', f'{ADDRESS}=New']) == 2
     assert writes(book) == 0
 
@@ -727,7 +709,6 @@ def test_the_real_transport_sends_bearer_auth_and_no_origin(monkeypatch, capsys)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
         configure(book_url=f'http://127.0.0.1:{httpd.server_address[1]}')
-        keep_token()
         assert cli.add(['--chain', '1', f'{ADDRESS}=Balancer Vault']) == 0
     finally:
         httpd.shutdown()
@@ -772,7 +753,6 @@ def test_non_json_auth_refusals_preserve_the_status_without_retry(refusal, capsy
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         try:
             configure(book_url=f'http://127.0.0.1:{httpd.server_address[1]}')
-            keep_token()
             assert cli.lookup([ADDRESS]) == 2
             assert '401' in capsys.readouterr().err
             assert cli.add(['--json', f'{ADDRESS}=Treasury']) == 2
@@ -812,7 +792,7 @@ def test_a_redirect_is_not_followed():
     try:
         url = f'http://127.0.0.1:{httpd.server_address[1]}'
         with pytest.raises(cli.Unavailable):
-            cli.request(url + '/tags')
+            cli.request(url + '/tags', token=TOKEN)
     finally:
         httpd.shutdown()
     assert visited == ['/tags']
@@ -853,7 +833,8 @@ def test_describe_requires_the_exact_existing_scope_and_a_version(book, monkeypa
     with pytest.raises(SystemExit, match='not named'):
         cli.describe([ADDRESS, 'Context', '--chain', '1'])
     assert writes(book) == 0
-    monkeypatch.setattr(cli, 'records_of', lambda _: [{'address': ADDRESS, 'scope': 'global', 'tags': ['Wallet']}])
+    monkeypatch.setattr(cli, 'request', lambda url, token: (200, {'records': [
+        {'address': ADDRESS, 'scope': 'global', 'tags': ['Wallet']}]}))
     assert cli.describe([ADDRESS, 'Context']) == 2
     assert writes(book) == 0
 

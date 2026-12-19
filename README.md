@@ -1,59 +1,30 @@
 <h1 align="center">0xtagger</h1>
-<p align="center"><strong>Your tags belong to you.</strong><br>A private, agent-friendly address book for Ethereum addresses, kept in your browser or on a server you control.</p>
-<p align="center"><a href="#get-started">Get started</a> · <a href="INSTALL.md">Setup guide</a> · <a href="LICENSE">MIT</a></p>
+<p align="center">Your own address labels on Etherscan, Safe and other Ethereum sites.</p>
+<p align="center"><a href="https://github.com/wavey0x/0xtagger/archive/refs/heads/main.zip">Download ZIP</a> · <a href="INSTALL.md">Setup</a> · <a href="docs/guide.md">User guide</a> · <a href="LICENSE">MIT</a></p>
 
 ![On Etherscan, saving “Swap bot” once labels the same address in three outgoing transfers and one incoming transfer.](docs/images/demo.gif)
 
-Carry your own address labels across Etherscan, Safe, and other enabled sites. No 0xtagger account or analytics.
+## Get started
 
-### What it includes
+1. [Download the ZIP](https://github.com/wavey0x/0xtagger/archive/refs/heads/main.zip) and extract it somewhere permanent, or clone this repository.
+2. Open `chrome://extensions` or `brave://extensions`. Turn on **Developer mode** → **Load unpacked** → choose the **`extension`** folder.
+3. Pin 0xtagger. Open it on a site you trust, turn on the site switch and click the purple tag beside an address.
 
-- **Browser extension and site adapters.** Tag addresses in place. Etherscan and Safe have dedicated adapters; other enabled sites can recognize full addresses. A book stored in the browser works without a server.
-- **Optional self-hosted server.** Keep a separate SQLite book available across devices through an API and a browser address-book view.
-- **[Mobile address book](docs/mobile.md).** Open the same server book from your Home Screen. Find a tag, paste a wallet, or share a checksummed address by QR code.
-- **Optional descriptions.** Keep useful wallet context in the address-book editor, with a 1,024-character limit. Descriptions stay out of website annotations and are preserved when names change.
-- **CLI.** `0xtagger serve` runs the server; `lookup`, `add`, `rename`, and `describe` work with a configured server book through its API, with JSON output for agents and scripts.
-- **Agent skill.** The [0xtagger skill](skills/0xtagger/SKILL.md) guides lookups, additions, and requested name corrections, including network scope and failure handling. For Codex, copy its folder into `~/.codex/skills/` to use it.
+**My tags** lives in this browser profile. No account, build or server required. Enabled sites can read the tags you show on their pages.
 
-Adopt existing Etherscan and Safe labels as you tag, or import Safe's saved address book after review.
+Search by name or address, keep different names per network and import existing labels from Safe. **Open book** lets you edit descriptions, review imports and export your records.
 
-### Privacy
+[Popup](docs/images/popup-search.png) · [Editor](docs/images/editor.png) · [Address book](docs/images/address-book-light.png) · [Dark mode](docs/images/address-book-dark.png) · [Mobile](docs/mobile.md) · [Appearance](docs/images/popup-appearance.png)
 
-**Full custody.** You choose where each book lives, can export its records, and can run the server yourself. A browser book stays on your device unless you explicitly copy or import it into a server book. **Websites can read tags displayed on their pages.**
+## Optional private server
 
-Safe's stored address book is read only when you request an import; you review names before saving.
+Share a book across your own devices, use the web app or give a CLI client its own key.
 
-### Get started
+| Where | Start from the project folder |
+| --- | --- |
+| [Laptop with uv](INSTALL.md#laptop-server) | `uv run 0xtagger serve` |
+| [Private VPS with Docker Compose](INSTALL.md#private-vps) | `docker compose up -d --build --wait` |
 
-```sh
-git clone https://github.com/wavey0x/0xtagger.git
-```
+Both listen on the host's loopback interface. [Connect with a private link](INSTALL.md#connect-the-extension) and choose whether to copy your browser book.
 
-1. Open `brave://extensions` or `chrome://extensions`, enable **Developer mode**, and **Load unpacked** → this project's `extension` folder.
-2. Enable the website in the popup. Click the purple tag glyph beside an address, or use the popup's search field to find and tag any full `0x` address.
-
-Use ↑ and ↓ to move through matches. Enter opens one, and ⌘ C or Ctrl C copies its full checksummed address when no text is selected. [See all shortcuts](INSTALL.md#find-a-wallet).
-
-[Popup](docs/images/popup-search.png) · [Edit tags](docs/images/popup-editor.png) · [Address book](docs/images/address-book-light.png) · [Dark mode](docs/images/address-book-dark.png) · [Mobile](docs/images/address-book-mobile.png) · [Appearance](docs/images/popup-appearance.png)
-
-#### Sharing a book between devices
-
-Run a server, with Python 3.10+ and [uv](https://docs.astral.sh/uv/getting-started/installation/):
-
-```sh
-uv run 0xtagger serve
-```
-
-In a second terminal, issue a writer key for the extension. Paste the private link into **Connect to a server** in the address book menu.
-
-```sh
-uv run 0xtagger keys create extension --role writer --connect-url http://127.0.0.1:8712
-```
-
-[Open the web book](INSTALL.md#open-the-web-book) with a separate reader or writer key. You can revoke each key independently. For access from another device, [set up HTTPS](INSTALL.md#keep-a-book-on-a-server).
-
-![The compact editor adding a tag directly to a transfer list](docs/images/editor.png)
-
-<sub>Editor screenshot uses sample data.</sub>
-
-Early development; installed as an unpacked extension. See the [setup guide](INSTALL.md) for remote hosting, backups, updates, and development checks.
+[Web and phone](docs/server.md#phones-and-the-web-book) · [CLI and agents](docs/cli.md) · [Backups](docs/server.md#backups) · [Development](docs/development.md)

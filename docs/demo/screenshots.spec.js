@@ -22,8 +22,7 @@ demo('render the README example with the shipped extension and sample data', asy
     await createPageController({
       look: { style: 'solid', weight: 'l' },
       url: () => new URL('https://etherscan.io/tokentxns'),
-      state: { books: [{ id: 'book-1', name: 'Local', where: 'http://127.0.0.1:8712' }],
-        activeBook: 'book-1', bookName: 'Local', bookKind: 'server', stateRevision: 1, records: window.demoRecords },
+      state: { activeBook: 'book-1', bookName: 'Local', multipleBooks: false, stateRevision: 1, records: window.demoRecords },
       save: () => { throw new Error('Screenshots never save tags.'); },
     });
   });

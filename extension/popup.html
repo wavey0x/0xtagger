@@ -17,6 +17,7 @@
         </div>
         <p id="lookup-status" class="sr-only" role="status"></p>
         <div id="lookup-result"></div>
+        <button id="connect-empty" class="quiet accent" type="button" hidden>Connect to a server</button>
       </section>
       <section class="site" hidden>
         <div class="site-line">
@@ -26,7 +27,6 @@
         <button id="retry" class="quiet accent" hidden>Retry</button>
         <button id="import-site" class="quiet accent" hidden></button>
       </section>
-      <div id="adapter-warning" hidden><p>Save any open drafts before reloading 0xtagger. Then refresh this tab.</p><button id="reload" class="quiet">Reload 0xtagger</button></div>
       <footer class="book-line">
         <div class="current-book">
           <button id="location" aria-label="Address book" aria-describedby="sync" aria-haspopup="menu" aria-expanded="false" popovertarget="location-menu" disabled><span>Address book</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
@@ -61,7 +61,6 @@
       </details>
       <p class="muted look-note">Applies to all enabled sites.</p>
     </section>
-    <section id="server" class="panel" hidden></section>
     <div id="editor-host" hidden></div>
     <p id="message" class="message" role="status"></p>
   </main>

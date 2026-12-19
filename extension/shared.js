@@ -1,7 +1,7 @@
 import { scopeName } from './networks.js';
 
-export const MAX_TAGS = 32;
-export const MAX_TAG_LENGTH = 80;
+const MAX_TAGS = 32;
+const MAX_TAG_LENGTH = 80;
 export const MAX_DESCRIPTION_LENGTH = 1024;
 
 export function normalizeDescription(value = '') {
@@ -55,15 +55,40 @@ export function normalizeAPI(value) {
   return url.origin + url.pathname.replace(/\/+$/, '');
 }
 
-// An operator issues a private connection link. The key rides in the fragment, which the
-// browser never sends to the server, so pasting it cannot leak it onward.
+// book_keys.issue encodes 32 bytes as unpadded base64url.
+export const KEY_LENGTH = 43;
+export const validKey = key => typeof key === 'string' && key.length === KEY_LENGTH && /^[A-Za-z0-9_-]+$/.test(key);
+
 export function parseConnectLink(value) {
+  const raw = String(value).trim();
+  if (!/^https?:\/\/[^/]/i.test(raw) || /[\s\\?]/.test(raw)) throw new Error('Paste the full private link.');
   let link;
-  try { link = new URL(String(value).trim()); }
+  try { link = new URL(raw); }
   catch { throw new Error('Invalid server link.'); }
-  const key = new URLSearchParams(link.hash.slice(1)).get('key');
-  if (!key) throw new Error('That link has no access key. Paste the full private connection link.');
-  return { url: normalizeAPI(link.origin + link.pathname), token: key };
+  if (!link.hash) throw new Error('This link has no access key. Include #key=…');
+  const token = /^#key=(.+)$/.exec(link.hash)?.[1];
+  if (!validKey(token)) throw new Error('Invalid access key. Paste one complete private link.');
+  link.hash = '';
+  return { url: normalizeAPI(link.href), token };
+}
+
+// Popup, book tab and content scripts speak the same worker protocol.
+export async function rpc(message) {
+  let response;
+  try { response = await chrome.runtime.sendMessage(message); }
+  catch (error) {
+    if (error?.message === 'Extension context invalidated.') {
+      throw new Error('0xtagger was reloaded. Copy any unsaved edits, then refresh this page.');
+    }
+    throw error;
+  }
+  if (!response?.ok) {
+    const error = new Error(response?.error || 'The extension could not respond. Try reopening this page.');
+    error.status = response?.status;
+    error.current = response?.current;
+    throw error;
+  }
+  return response.result;
 }
 
 export function hostPermission(value) {
@@ -85,7 +110,7 @@ export function normalizeTags(values) {
     const tag = value.trim();
     // Counted in characters, as the server counts them: a name in emoji is
     // two UTF-16 units a character, and a book the server accepted has to load.
-    if (!tag || [...tag].length > MAX_TAG_LENGTH || /[\x00-\x1f\x7f]/.test(tag)) throw new Error(`Tags must contain 1–${MAX_TAG_LENGTH} characters.`);
+    if (!tag || [...tag].length > MAX_TAG_LENGTH || /[\x00-\x1f\x7f\ud800-\udfff]/u.test(tag)) throw new Error(`Tags must contain 1–${MAX_TAG_LENGTH} characters.`);
     const key = tag.toLocaleLowerCase();
     if (seen.has(key)) throw new Error('Each tag in a list must be distinct.');
     seen.add(key);
@@ -93,14 +118,7 @@ export function normalizeTags(values) {
   });
 }
 
-// Where a record came from, named as a kind rather than as a host: a host
-// alone cannot tell someone's private tag from a public explorer label. It is
-// set when the record is created and never rewritten, because it describes
-// history rather than permission — a name corrected later still came from
-// wherever it came from. It ranks nothing and permits nothing.
-// The book stores any well-formed kind, not a list of the ones this build
-// happens to know: an adapter that names a new source should not need the
-// server redeployed, and a book written by a newer build still has to load.
+// A source identifies the adapter or agent that first supplied the name.
 const SOURCE = /^[a-z0-9]+(?:[:-][a-z0-9]+)*$/;
 const MAX_SOURCE_LENGTH = 40;
 
@@ -112,10 +130,6 @@ export function normalizeSource(value) {
   return value;
 }
 
-// What to call a source where one has to be named: the heading of a review
-// screen, which is the one place a person asked where these came from. The
-// editor says nothing, because the website a name was read from is the page
-// the editor is sitting on.
 const SOURCE_NAMES = {
   'safe:address-book': "Safe's address book",
   'safe:page': 'Safe',
@@ -125,7 +139,6 @@ const SOURCE_NAMES = {
   'arkham:api': 'Arkham',
   agent: 'Agent',
 };
-// A kind this build has no name for is shown as it is written.
 export const sourceName = source => SOURCE_NAMES[source] || source || '';
 
 // A lookup should lead to the same name in either view. Cache lowercase
@@ -175,14 +188,6 @@ export function filterEntries(entries, value) {
   return groups.flat();
 }
 
-// Records carry a source only when they have one, so a record composed by hand
-// is the plain object it has always been.
-const withSource = (record, source) => (source ? { ...record, source } : record);
-const withDescription = (record, value) => {
-  const description = normalizeDescription(value);
-  return description ? { ...record, description } : record;
-};
-
 // A name a website displays is worth offering back only if it is a name: not
 // an address or a piece of one, and nothing a tag could not hold anyway. Which
 // of a site's own words are placeholders is its adapter's business, not this
@@ -193,13 +198,22 @@ export function usableName(value) {
   try { return normalizeTags([name])[0]; } catch { return null; }
 }
 
+function entryOf(item) {
+  const address = parseAddress(item?.address);
+  if (!address) throw new Error('That is not a full Ethereum address.');
+  const scope = normalizeScope(item.scope);
+  const tags = normalizeTags(item.tags);
+  if (!tags.length) throw new Error('A record cannot have an empty tag list.');
+  const source = normalizeSource(item.source);
+  const description = normalizeDescription(item.description);
+  return { address, scope, tags, ...(source && { source }), ...(description && { description }) };
+}
+
 export function validateRecord(value) {
-  if (!value || typeof value !== 'object') throw new Error('The API returned an invalid record.');
-  const address = parseAddress(value.address);
-  if (!address || typeof value.version !== 'string' || !value.version || value.version.length > 128) throw new Error('The API returned an invalid record.');
-  const tags = normalizeTags(value.tags);
-  if (!tags.length) throw new Error('An API record cannot have an empty tag list.');
-  return withDescription(withSource({ address, scope: normalizeScope(value.scope), tags, version: value.version }, normalizeSource(value.source)), value.description);
+  if (typeof value?.version !== 'string' || !value.version || value.version.length > 128) {
+    throw new Error('The API returned an invalid record.');
+  }
+  return { ...entryOf(value), version: value.version };
 }
 
 export function recordKey(address, scope = 'global') {
@@ -235,6 +249,10 @@ export function findRecord(records, address, scope) {
   return records.find(item => item.address === address && item.scope === scope) || null;
 }
 
+export function currentSnapshot(next, current) {
+  return Number.isSafeInteger(next?.stateRevision) && next.stateRevision >= current.stateRevision;
+}
+
 // One record, applied to the copy a view already holds. Anything other than
 // the very next revision of the same book means this view has missed
 // something, and the answer to that is to ask for the whole book again.
@@ -253,8 +271,8 @@ export function applyChange(state, message) {
 // a removal is written everywhere else. An empty answer means a sync learned
 // nothing, which should then cost nothing downstream.
 export function difference(held, incoming) {
-  const before = new Map(held.map(record => [recordKey(record.address, record.scope), record]));
-  const after = new Map(incoming.map(record => [recordKey(record.address, record.scope), record]));
+  const before = indexBook(held);
+  const after = indexBook(incoming);
   const changes = [];
   for (const [key, record] of after) if (before.get(key)?.version !== record.version) changes.push(record);
   for (const [key, record] of before) if (!after.has(key)) changes.push({ address: record.address, scope: record.scope, tags: [] });
@@ -263,6 +281,11 @@ export function difference(held, incoming) {
 
 export function indexBook(records) {
   return new Map(records.map(entry => [recordKey(entry.address, entry.scope), entry]));
+}
+
+// Only portable fields leave the book. Edit versions belong to the original.
+export function writeBookFile(records) {
+  return JSON.stringify({ records }, ['records', 'address', 'scope', 'tags', 'source', 'description'], 2) + '\n';
 }
 
 // A book arrives in one of three shapes: our own JSON export, Safe's address
@@ -303,9 +326,8 @@ function csvRows(text) {
 export function readBookFile(text) {
   // A byte-order mark is what a spreadsheet leaves behind; it is not content.
   const body = text.replace(/^﻿/, '').trimStart();
-  if (body.startsWith('{') || body.startsWith('[')) {
-    const parsed = JSON.parse(body);
-    const records = parsed.records ?? parsed;
+  if (body.startsWith('{')) {
+    const { records } = JSON.parse(body);
     if (!Array.isArray(records)) throw new Error('That file is not an address book.');
     // The position in this file identifies each Leave out decision. Two
     // imported records cannot share it, even if both include a "row" field.
@@ -342,53 +364,34 @@ export function readBookFile(text) {
   return { records: named, unnamed: records.length - named.length };
 }
 
-// What a file is allowed to carry. The receiving book issues its own versions,
-// so an imported record never brings one, and a record that names no network
-// is one that stands on every network. Rows are counted the way a spreadsheet
-// shows them, because that is where the reader will go to fix it.
-function entryOf(item, seen) {
-  const address = parseAddress(item?.address);
-  if (!address) throw new Error('That is not a full Ethereum address.');
-  const scope = normalizeScope(item.scope ?? 'global');
-  const tags = normalizeTags(item.tags);
-  if (!tags.length) throw new Error('It names no tags.');
-  const key = recordKey(address, scope);
+// Only valid rows claim an address and scope. The receiving book assigns versions.
+function importEntry(item, seen) {
+  const entry = entryOf(item);
+  const key = recordKey(entry.address, entry.scope);
   if (seen.has(key)) throw new Error('This address and network are already in the file.');
   seen.add(key);
-  return withDescription(withSource({ address, scope, tags }, normalizeSource(item.source)), item.description);
+  return entry;
 }
 
 export function validateImport(records) {
   if (!Array.isArray(records)) throw new Error('That file is not an address book.');
   const seen = new Set();
   return records.map((item, at) => {
-    try { return entryOf(item, seen); }
+    try { return importEntry(item, seen); }
     catch (failure) {
       throw new Error(`Row ${item?.row ?? at + 1}: ${failure.message[0].toLowerCase()}${failure.message.slice(1)}`);
     }
   });
 }
 
-// What an import would do to the book it is going into: the records it would
-// add, how many addresses it names that this book already names, and the rows
-// that are not records at all.
-//
-// An address already in the book is kept as it is, whatever network either
-// side names it on: the unit is the address, the same as it is everywhere
-// else, and comparing two names is a job for the editor rather than for the
-// busiest screen in the app. A row nobody can read does not stop the rest —
-// it is set aside with its reason, and the readable rows still come in.
-// A name already in a book covers an incoming one when it stands on the same
-// network, or on every network. A name on some other chain covers nothing
-// here: an address named on Ethereum is still nameless on Base, and leaving it
-// that way would be the import quietly deciding it knew better.
+// A global name covers every network. A chain-specific name covers only that chain.
 export function alreadyNamed(index, { address, scope }) {
   return index.has(recordKey(address, scope)) || index.has(recordKey(address, 'global'));
 }
 
 export function reviewImport(records, held = []) {
   if (!Array.isArray(records)) throw new Error('That file is not an address book.');
-  const known = new Set(held.map(record => recordKey(record.address, record.scope)));
+  const known = indexBook(held);
   const seen = new Set();
   const add = [];
   const invalid = [];
@@ -396,12 +399,9 @@ export function reviewImport(records, held = []) {
   records.forEach((item, at) => {
     const row = item?.row ?? at + 1;
     let entry;
-    try { entry = entryOf(item, seen); }
+    try { entry = importEntry(item, seen); }
     catch (failure) { invalid.push({ row, reason: failure.message }); return; }
     if (alreadyNamed(known, entry)) kept += 1;
-    // The row this came in on, carried through: a screen that lets one be left
-    // out needs to say which one, and a position in a list that is worked out
-    // again on every change is not a name for anything.
     else add.push({ ...entry, row });
   });
   return { add, kept, invalid };

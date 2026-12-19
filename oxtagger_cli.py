@@ -1,31 +1,22 @@
-"""One command for the book: serve it, look up, name, or describe an address.
-
-All API requests present the locally configured reader or writer key.
-
-A book that cannot be read is reported as unavailable and never as an address
-having no tag. Those are different answers and conflating them is how a
-research note ends up calling a known address unlabelled.
-"""
+"""Manage a private book. An unreadable book is never reported as an unnamed address."""
 
 import argparse
 from http.client import HTTPException
 import json
 import os
-import re
+import sqlite3
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from book_data import ADDRESS, CHAIN, MAX_CHANGES, MAX_TAGS, InvalidBook, clean_description, clean_tag, readable
+from book_keys import KEY, LOOPBACK, Unconfigured, main as manage_keys, parse_link, validated_book_url
+
 PROG = "0xtagger"
-COMMANDS = ("serve", "keys", "lookup", "add", "rename", "describe")
 TIMEOUT = 10
-ADDRESS = re.compile(r"0x[0-9a-f]{40}", re.IGNORECASE)
-CHAIN = re.compile(r"[1-9][0-9]{0,19}")
-# Mirrors the scopes the server will store: global, or one chain.
-SCOPE = re.compile(r"global|eip155:[1-9][0-9]{0,19}")
-LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 # Mirrors extension/networks.js. A record names its own scope; this only makes
 # that scope readable.
@@ -44,15 +35,7 @@ SOURCES = {
     "agent": "Agent",
 }
 
-# The source the records this command writes carry. Mirrors the Literal in
-# server.py; settled when a record is created and never rewritten.
 SOURCE = "agent"
-# Mirrors MAX_TAG_LENGTH and the batch limit in server.py; checked here only to
-# fail before a round trip rather than after one.
-MAX_TAG_LENGTH = 80
-MAX_DESCRIPTION_LENGTH = 1024
-MAX_TAGS = 32
-MAX_CHANGES = 5000
 
 
 def write_unconfirmed(status: int | None) -> bool:
@@ -62,10 +45,6 @@ def write_unconfirmed(status: int | None) -> bool:
 
 class Unavailable(Exception):
     """The book could not be reached. Never 'this address has no tag'."""
-
-
-class Unconfigured(Exception):
-    """This machine has not been told where the book is, or how to write to it."""
 
 
 class CliParser(argparse.ArgumentParser):
@@ -90,96 +69,47 @@ def config_home() -> Path:
     return Path(base) / "0xtagger"
 
 
-def configured(key: str):
-    """One value from config.json, or None when this machine has no config."""
-    path = config_home() / "config.json"
+def connection() -> tuple[str, str]:
+    directory = os.environ.get("CREDENTIALS_DIRECTORY")
+    url = os.environ.get("OXTAGGER_BOOK_URL")
+    if bool(url) != bool(directory):
+        raise Unconfigured("Set OXTAGGER_BOOK_URL together with a service credential in CREDENTIALS_DIRECTORY.")
+    path = Path(directory) / "0xtagger-key" if directory else config_home() / "private-link"
     try:
-        text = path.read_text(encoding="utf-8")
+        with path.open(encoding="utf-8") as source:
+            # systemd can grant read access via an ACL reflected in the group mask.
+            forbidden = 0o037 if directory else 0o077
+            if os.name != "nt" and os.fstat(source.fileno()).st_mode & forbidden:
+                raise Unconfigured(f"{path} is readable by others. Run chmod 600 on it.")
+            value = source.read(8193)
     except FileNotFoundError:
-        return None
-    except OSError as error:
-        raise Unconfigured(f"cannot read {path}: {error.strerror}") from error
-    try:
-        settings = json.loads(text)
-    except json.JSONDecodeError as error:
-        raise Unconfigured(f"{path} is not valid JSON: {error}") from error
-    if not isinstance(settings, dict):
-        raise Unconfigured(f"{path} should hold a JSON object")
-    return settings.get(key)
-
-
-def book_url() -> str:
-    """Read this machine's book URL from the environment or client configuration."""
-    raw = os.environ.get("OXTAGGER_BOOK_URL") or configured("book_url")
-    if not raw:
-        raise Unconfigured(
-            f'no book configured. Put {{"book_url": "https://…"}} in '
-            f"{config_home() / 'config.json'}, or set OXTAGGER_BOOK_URL")
-    return validated_book_url(raw)
-
-
-def validated_book_url(raw: str) -> str:
-    raw = str(raw).rstrip("/")
-    try:
-        parts = urlsplit(raw)
-        parts.port  # Raises on a port that is not a number, or out of range.
-    except ValueError as error:
-        # Not a word of the value is repeated, not even through the exception:
-        # Python names the offending port in its own message, and a URL this
-        # malformed may still be a mangled connect link.
-        raise Unconfigured("that book URL cannot be read as a URL. Check the "
-                           "scheme, host and port of the configured value") from error
-    # The extension's connect link carries the book's key in its fragment, so a
-    # pasted link must not become the configured URL — and must not be echoed
-    # back in the refusal either. The server refuses these same shapes.
-    if parts.fragment or parts.username or parts.password or parts.query:
-        raise Unconfigured(
-            "a book URL carries no key, credentials or query. The extension's "
-            "connect link is not the book's address: keep the part before the #")
-    if not parts.hostname:
-        raise Unconfigured("that book URL names no host")
-    # Plain HTTP would put the book, and later a write's token, on the wire.
-    if parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOOPBACK):
-        return raw
-    raise Unconfigured(f"{raw} is not https, or http on loopback")
-
-
-def client_key() -> str:
-    credentials = os.environ.get("CREDENTIALS_DIRECTORY")
-    path = Path(credentials) / "0xtagger-key" if credentials else config_home() / "key"
-    try:
-        mode = path.stat().st_mode
-    except FileNotFoundError as error:
-        raise Unconfigured(f"Put the book key in {path}.") from error
-    except OSError as error:
-        raise Unconfigured(f"cannot read {path}: {error.strerror}") from error
-    # systemd may grant the service user read access with a POSIX ACL; stat
-    # exposes its read mask as a group bit on a root-owned credential.
-    forbidden = 0o037 if credentials else 0o077
-    if os.name != "nt" and mode & forbidden:
-        raise Unconfigured(f"{path} is readable by others; chmod 600 it")
-    try:
-        token = path.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeError) as error:
-        raise Unconfigured(f"cannot read {path}") from error
-    if not token:
-        raise Unconfigured(f"{path} is empty")
-    return token
+        if directory:
+            raise Unconfigured(f"Missing service key at {path}.") from None
+        raise Unconfigured(f"No saved CLI connection at {path}. "
+                           "Run '0xtagger connect' and paste your private link at the hidden prompt.") from None
+    except (OSError, UnicodeError):
+        raise Unconfigured(f"Cannot read {path}.") from None
+    if directory:
+        if not KEY.fullmatch(value.strip()):
+            raise Unconfigured(f"Invalid book key at {path}.")
+        return validated_book_url(url), value.strip()
+    return parse_link(value)
 
 
 # ---------------------------------------------------------------------------
 # The shared transport
 # ---------------------------------------------------------------------------
 
-def request(url: str, *, method: str = "GET", token: str | None = None, body=None):
+def request(url: str, *, token: str, method: str = "GET", body=None):
     """Return the HTTP status and the decoded API reply."""
     data = json.dumps(body).encode() if body is not None else None
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", "Authorization": f"Bearer {token}"}
     if data is not None:
         headers["Content-Type"] = "application/json"
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    opener = urllib.request.build_opener(NoRedirect)
+    # A local book or SSH forward must stay on this machine even when a
+    # system HTTP proxy is configured.
+    proxy = urllib.request.ProxyHandler({}) if urlsplit(url).hostname in LOOPBACK else urllib.request.ProxyHandler()
+    opener = urllib.request.build_opener(NoRedirect, proxy)
     message = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with opener.open(message, timeout=TIMEOUT) as answer:
@@ -198,30 +128,86 @@ def request(url: str, *, method: str = "GET", token: str | None = None, body=Non
         raise Unavailable("the book returned an unreadable reply") from error
 
 
-def records_of(url: str) -> list:
-    status, body = request(url + "/tags", token=client_key())
+def records_of(url: str, token: str) -> dict[str, dict[str, dict]]:
+    status, body = request(url + "/tags", token=token)
     if status != 200:
         raise Unavailable(f"the book answered {status}")
     records = body.get("records") if isinstance(body, dict) else None
-    if not isinstance(records, list) or not all(map(readable, records)):
-        # Half a snapshot is not a book. Reading one address out of a reply we
-        # do not understand is how an outage starts looking like an answer.
+    if not isinstance(records, list):
         raise Unavailable("that is not a 0xtagger book")
-    return records
+    by_address = {}
+    for record in records:
+        if not readable(record):
+            raise Unavailable("that is not a 0xtagger book")
+        scopes = by_address.setdefault(record["address"], {})
+        if record["scope"] in scopes:
+            raise Unavailable("that is not a 0xtagger book")
+        scopes[record["scope"]] = record
+    return by_address
 
 
-def readable(record) -> bool:
-    """A record this program can report on: an address and scope it can name,
-    and at least one tag to print. Nothing else is its business — a tag longer
-    than today's limit, or a source it has never heard of, still reads fine."""
-    return (isinstance(record, dict)
-            and isinstance(record.get("address"), str)
-            and ADDRESS.fullmatch(record["address"]) is not None
-            and isinstance(record.get("scope"), str)
-            and SCOPE.fullmatch(record["scope"]) is not None
-            and isinstance(record.get("tags"), list)
-            and bool(record["tags"])
-            and all(isinstance(tag, str) for tag in record["tags"]))
+# ---------------------------------------------------------------------------
+# connect
+# ---------------------------------------------------------------------------
+
+def read_link() -> tuple[str, str]:
+    """A link is a credential. Never take it as a command-line argument."""
+    import getpass
+    import warnings
+
+    try:
+        with warnings.catch_warnings():
+            # Do not let getpass fall back to echoing a secret.
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            line = (getpass.getpass("Private link (hidden): ")
+                    if sys.stdin.isatty() else sys.stdin.read(8193))
+    except (getpass.GetPassWarning, EOFError, KeyboardInterrupt, OSError, UnicodeError):
+        raise Unconfigured("No link read. Use a private terminal or pipe a link to '0xtagger connect'.") from None
+    return parse_link(line)
+
+
+def save_connection(url: str, key: str, replace: bool) -> None:
+    root = config_home()
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = root / "private-link"
+    # A reader sees the complete old or new link, even during a switch.
+    with tempfile.TemporaryDirectory(dir=root) as stage:
+        link = Path(stage) / "private-link"
+        link.write_text(f"{url}#key={key}\n", encoding="utf-8")
+        link.chmod(0o600)
+        if replace:
+            link.replace(path)
+        else:
+            os.link(link, path)
+
+
+def connect(argv: list[str]) -> int:
+    parser = CliParser(prog=f"{PROG} connect", allow_abbrev=False,
+                       description="Verify a private server link and save it for the CLI. "
+                                   "Paste at the hidden prompt or pipe a link on stdin.")
+    parser.add_argument("--replace", action="store_true", help="replace an existing CLI connection after verification")
+    # argparse's default usage errors echo malformed values, including links.
+    if any(arg not in {"--replace", "--help", "-h"} for arg in argv):
+        parser.error("Run '0xtagger connect' without the link, then paste it at the prompt.")
+    args = parser.parse_args(argv)
+    if os.environ.get("OXTAGGER_BOOK_URL") or os.environ.get("CREDENTIALS_DIRECTORY"):
+        parser.error("Unset OXTAGGER_BOOK_URL and CREDENTIALS_DIRECTORY before configuring an interactive client.")
+    try:
+        if not args.replace and (config_home() / "private-link").exists():
+            parser.error("Already configured. Use '0xtagger connect --replace' to switch.")
+        url, token = read_link()
+        records = records_of(url, token)
+        save_connection(url, token, args.replace)
+    except Unconfigured as reason:
+        parser.error(str(reason))
+    except Unavailable as reason:
+        print(f"{PROG}: {reason}. Check the server and key. Nothing saved.", file=sys.stderr)
+        return 2
+    except OSError as error:
+        parser.error(f"Could not save the connection in {config_home()}: {error.strerror}")
+    count = sum(map(len, records.values()))
+    print(f"Connected to {url} · {count} record{'' if count == 1 else 's'}")
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -231,7 +217,7 @@ def readable(record) -> bool:
 def scope_name(scope: str) -> str:
     if scope == "global":
         return "All networks"
-    chain = scope[7:] if scope.startswith("eip155:") else scope
+    chain = scope[7:]
     return CHAINS.get(chain, f"Chain {chain}")
 
 
@@ -267,36 +253,28 @@ def addresses_from(path: str):
 
 def normalize(values) -> list[str]:
     """Lowercased, in the order given, each one checked rather than assumed."""
-    found = []
+    found = {}
     for value in values:
         if not ADDRESS.fullmatch(value):
             sys.exit(f"{PROG}: not a full Ethereum address: {value!r}")
-        address = value.lower()
-        if address not in found:
-            found.append(address)
-    return found
+        found[value.lower()] = None
+    return list(found)
 
 
-def look_up(records: list, address: str, chain: str | None) -> list[dict]:
-    """Scope precedence as the extension paints it: the network asked about,
-    else the name standing on every network. A name on some other chain covers
-    nothing here, so it is reported as the aside it is."""
-    here = [record for record in records if record["address"] == address]
+def look_up(records, address: str, chain: str | None) -> list[dict]:
+    here = records.get(address, {})
     if chain:
-        for scope in (f"eip155:{chain}", "global"):
-            hit = [record for record in here if record["scope"] == scope]
-            if hit:
-                return [entry(hit[0])]
+        hit = here.get(f"eip155:{chain}") or here.get("global")
+        if hit:
+            return [entry(hit)]
     elif here:
-        return [entry(record) for record in
-                sorted(here, key=lambda record: record["scope"] != "global")]
-    elsewhere = sorted({scope_name(record["scope"]) for record in here})
-    return [{"address": address, "found": False, "elsewhere": elsewhere}]
+        return [entry(here[scope]) for scope in sorted(here, key=lambda scope: scope != "global")]
+    return [{"address": address, "found": False, "elsewhere": sorted(map(scope_name, here))}]
 
 
-def search(records: list, text: str) -> list[dict]:
+def search(records, text: str) -> list[dict]:
     wanted = text.casefold()
-    hits = [record for record in records
+    hits = [record for scopes in records.values() for record in scopes.values()
             if any(wanted in tag.casefold() for tag in record["tags"])]
     return [entry(record) for record in
             sorted(hits, key=lambda record: record["tags"][0].casefold())]
@@ -350,8 +328,8 @@ def lookup(argv: list[str]) -> int:
         [*args.address, *(addresses_from(args.file) if args.file else [])])
 
     try:
-        book = book_url()
-        records = records_of(book)
+        book, token = connection()
+        records = records_of(book, token)
     except Unconfigured as reason:
         sys.exit(f"{PROG}: {reason}")
     except Unavailable as reason:
@@ -391,11 +369,10 @@ def named(text: str) -> tuple[str, str] | None:
         sys.exit(f"{PROG}: not a full Ethereum address: {address!r}")
     if not tag:
         sys.exit(f"{PROG}: no name given for {address}")
-    if len(tag) > MAX_TAG_LENGTH:
-        sys.exit(f"{PROG}: a tag holds at most {MAX_TAG_LENGTH} characters: {tag!r}")
-    if any(ord(character) < 32 or ord(character) == 127 for character in tag):
-        sys.exit(f"{PROG}: a tag holds no control characters: {tag!r}")
-    return address.lower(), tag
+    try:
+        return address.lower(), clean_tag(tag)
+    except ValueError as reason:
+        sys.exit(f"{PROG}: {reason}")
 
 
 def additions_from(values, scope: str) -> list[dict]:
@@ -419,58 +396,62 @@ def additions_from(values, scope: str) -> list[dict]:
     ]
 
 
+def accounts_for(tags, new, present):
+    """The two groups must partition the requested, case-insensitively unique tags."""
+    if not isinstance(new, list) or not isinstance(present, list) or len(new) + len(present) != len(tags):
+        return False
+    reported = new + present
+    return all(isinstance(tag, str) for tag in reported) and set(map(str.casefold, reported)) == set(map(str.casefold, tags))
+
+
 def confirmed(result, addition) -> bool:
-    """Each requested tag must appear in the returned record and accounting."""
-    if (not isinstance(result, dict) or result.get("address") != addition["address"]
-            or result.get("scope") != addition["scope"]
-            or not isinstance(result.get("created"), bool)):
+    if not isinstance(result, dict) or not isinstance(result.get("created"), bool):
         return False
     record = result.get("record")
-    added, present = result.get("added_tags"), result.get("already_present_tags")
-    if (not isinstance(record, dict) or record.get("address") != addition["address"]
-            or record.get("scope") != addition["scope"]
-            or not isinstance(record.get("tags"), list)
-            or not isinstance(added, list) or not isinstance(present, list)
-            or any(not isinstance(tag, str) for tag in [*record["tags"], *added, *present])):
-        return False
-    asked = {tag.casefold() for tag in addition["tags"]}
-    reported = {tag.casefold() for tag in [*added, *present]}
-    held = {tag.casefold() for tag in record["tags"]}
-    return (len(added) + len(present) == len(addition["tags"])
-            and asked == reported and asked <= held
+    present = result.get("already_present_tags")
+    return (readable(record)
+            and all(result.get(k) == record[k] == addition[k] for k in ("address", "scope"))
+            and accounts_for(addition["tags"], result.get("added_tags"), present)
             and (not result["created"] or not present)
-            and not ({tag.casefold() for tag in added} & {tag.casefold() for tag in present}))
+            and set(map(str.casefold, addition["tags"])) <= set(map(str.casefold, record["tags"])))
 
 
-def capacity_items(body, additions) -> dict[tuple[str, str], dict] | None:
-    """Trust a capacity refusal only when it accounts for our own items."""
+def capacity_items(body, additions):
+    """Retry only when the server accounts for every tag on each full record."""
     if not isinstance(body, dict) or body.get("code") != "tag_limit":
         return None
     entries = body.get("at_capacity")
     if not isinstance(entries, list) or not entries:
         return None
-    asked = {(item["address"], item["scope"]): item for item in additions}
-    seen = {}
+    asked = {(item["address"], item["scope"]): item["tags"] for item in additions}
+    full = {}
     for item in entries:
         if not isinstance(item, dict):
             return None
         address, scope = item.get("address"), item.get("scope")
         if not isinstance(address, str) or not isinstance(scope, str):
             return None
-        key = (address, scope)
+        key = address, scope
         missing, present = item.get("not_added_tags"), item.get("already_present_tags")
-        if (key not in asked or key in seen
-                or not isinstance(missing, list) or not missing
-                or not isinstance(present, list)
-                or any(not isinstance(tag, str) for tag in [*missing, *present])
-                or len(missing) + len(present) != len(asked[key]["tags"])
-                or {tag.casefold() for tag in [*missing, *present]}
-                   != {tag.casefold() for tag in asked[key]["tags"]}
-                or {tag.casefold() for tag in missing}
-                   & {tag.casefold() for tag in present}):
+        if key not in asked or key in full or not missing or not accounts_for(asked[key], missing, present):
             return None
-        seen[key] = item
-    return seen
+        full[key] = {"address": address, "scope": scope, "tags": missing,
+                     "already_present_tags": present, "reason": "tag_limit"}
+    return full
+
+
+def scope_options(parser):
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--chain", metavar="ID", help="edit one network")
+    group.add_argument("--global", dest="everywhere", action="store_true", help="edit all networks (default)")
+
+
+def chosen_scope(parser, chain):
+    if chain is None:
+        return "global"
+    if not CHAIN.fullmatch(chain):
+        parser.error(f"not a chain id: {chain!r}")
+    return f"eip155:{chain}"
 
 
 def write_input(argv: list[str], command: str, description: str) -> tuple[argparse.Namespace, list[dict]]:
@@ -480,23 +461,17 @@ def write_input(argv: list[str], command: str, description: str) -> tuple[argpar
         epilog="Writes read the book's token from its configured file; it is never an argument.")
     parser.add_argument("name", nargs="*", metavar="ADDRESS=TAG",
                         help="one or more addresses and the name each one has")
-    scope_of = parser.add_mutually_exclusive_group()
-    scope_of.add_argument("--chain", metavar="ID",
-                          help="limit these names to one network instead of all networks")
-    scope_of.add_argument("--global", dest="everywhere", action="store_true",
-                          help="name the address on all networks (the default)")
+    scope_options(parser)
     parser.add_argument("--file", metavar="PATH",
                         help="read `ADDRESS Tag` lines from a file, or - for stdin")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args(argv)
 
-    if args.chain is not None and not CHAIN.fullmatch(args.chain):
-        parser.error(f"not a chain id: {args.chain!r}")
+    scope = chosen_scope(parser, args.chain)
     if not args.name and not args.file:
         parser.print_help()
         return args, []
 
-    scope = f"eip155:{args.chain}" if args.chain else "global"
     names = additions_from(
         [*args.name, *(read_lines(args.file) if args.file else [])], scope)
     return args, names
@@ -508,7 +483,7 @@ def add(argv: list[str]) -> int:
         return 0
 
     try:
-        book, token = book_url(), client_key()
+        book, token = connection()
     except Unconfigured as reason:
         sys.exit(f"{PROG}: {reason}")
 
@@ -524,11 +499,7 @@ def add(argv: list[str]) -> int:
             if full is None:
                 problem = "the book refused the batch without a usable capacity report; nothing was written"
             else:
-                not_added = [{"address": item["address"], "scope": item["scope"],
-                              "tags": full[(item["address"], item["scope"])]["not_added_tags"],
-                              "already_present_tags":
-                                  full[(item["address"], item["scope"])]["already_present_tags"]}
-                             for item in pending if (item["address"], item["scope"]) in full]
+                not_added = list(full.values())
                 pending = [item for item in pending
                            if (item["address"], item["scope"]) not in full]
                 if pending:
@@ -560,12 +531,7 @@ def add(argv: list[str]) -> int:
                 results = answer
 
     if args.json:
-        print(json.dumps({"results": results,
-                          "not_added": [{"address": item["address"], "scope": item["scope"],
-                                         "tags": item["tags"],
-                                         "already_present_tags": item["already_present_tags"],
-                                         "reason": "tag_limit"}
-                                        for item in not_added],
+        print(json.dumps({"results": results, "not_added": not_added,
                           **({"error": problem, "unconfirmed": write_unconfirmed(status)} if problem else {})}, indent=2))
     else:
         for result in results:
@@ -580,17 +546,11 @@ def add(argv: list[str]) -> int:
                 print(f"{short(item['address'])}  "
                       f"{' · '.join(item['already_present_tags'])}  already present")
             print(f"{short(item['address'])}  {' · '.join(item['tags'])}  not added (tag limit)")
-        if not results and not not_added and not problem:
-            print("Nothing to add.")
     if problem:
         print(f"{PROG}: {problem}", file=sys.stderr)
         return 2
     return 3 if not_added else 0
 
-
-# ---------------------------------------------------------------------------
-# rename
-# ---------------------------------------------------------------------------
 
 def rename(argv: list[str]) -> int:
     args, names = write_input(argv, "rename", "Replace existing primary names, preserving other aliases.")
@@ -598,120 +558,84 @@ def rename(argv: list[str]) -> int:
         return 0
     if any(len(item["tags"]) != 1 for item in names):
         sys.exit(f"{PROG}: rename takes one name per address")
+    return edit_existing(names, args.json)
 
-    unconfirmed = False
-    try:
-        book, token = book_url(), client_key()
-        records = {(record["address"], record["scope"]): record
-                   for record in records_of(book)}
-        changes = []
-        for item in names:
-            current = records.get((item["address"], item["scope"]))
-            if current is None:
-                sys.exit(f"{PROG}: {item['address']} is not named on "
-                         f"{scope_name(item['scope'])}; use add for a new record")
-            name = item["tags"][0]
-            tags = [name, *[tag for tag in current["tags"][1:]
-                            if tag.casefold() != name.casefold()]]
-            if tags != current["tags"]:
-                version = current.get("version")
-                if not isinstance(version, str) or not version:
-                    raise Unavailable("the book returned a record without a version; nothing was renamed")
-                changes.append({"address": item["address"], "scope": item["scope"],
-                                "tags": tags, "version": version})
-        if changes:
-            unconfirmed = True
-            status, body = request(book + "/tags", method="PUT", token=token,
-                                   body={"changes": changes})
-            if status != 200:
-                unconfirmed = write_unconfirmed(status)
-                if status == 409:
-                    raise Unavailable("saved elsewhere; nothing was renamed. Look up and review the current names")
-                raise Unavailable(f"the book answered {status}")
-            saved = body.get("records") if isinstance(body, dict) else None
-            if (not isinstance(saved, list) or len(saved) != len(changes)
-                    or not all(isinstance(record, dict) and all(
-                        record.get(key) == change[key] for key in ("address", "scope", "tags"))
-                        for record, change in zip(saved, changes))):
-                raise Unavailable("the book did not confirm every rename")
-            records.update(((record["address"], record["scope"]), record) for record in saved)
-    except Unconfigured as reason:
-        sys.exit(f"{PROG}: {reason}")
-    except Unavailable as reason:
-        problem = str(reason)
-        if unconfirmed:
-            problem += ". Whether the rename landed is unknown; do not retry blindly"
-        if args.json:
-            print(json.dumps({"results": [], "error": problem, "unconfirmed": unconfirmed}, indent=2))
-        print(f"{PROG}: {problem}", file=sys.stderr)
-        return 2
-
-    report([entry(records[(item["address"], item["scope"])]) for item in names], book, args.json)
-    return 0
-
-
-# ---------------------------------------------------------------------------
-# describe
-# ---------------------------------------------------------------------------
 
 def describe(argv: list[str]) -> int:
     parser = CliParser(prog=f"{PROG} describe", description="Set useful context on an existing address record.")
     parser.add_argument("address", help="one full Ethereum address")
     parser.add_argument("text", help='plain text, at most 1024 characters; "" clears the description')
-    scope_flags = parser.add_mutually_exclusive_group()
-    scope_flags.add_argument("--chain", metavar="ID", help="edit this network's record")
-    scope_flags.add_argument("--global", dest="all_networks", action="store_true", help="edit the all-networks record (default)")
+    scope_options(parser)
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args(argv)
     address = normalize([args.address])[0]
-    if args.chain is not None and not CHAIN.fullmatch(args.chain):
-        parser.error(f"not a chain id: {args.chain!r}")
-    text = args.text.replace("\r\n", "\n").replace("\r", "\n").strip()
-    if len(text) > MAX_DESCRIPTION_LENGTH or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]", text):
-        parser.error("use at most 1024 characters and no control characters except tabs and line breaks")
-    scope = f"eip155:{args.chain}" if args.chain else "global"
+    scope = chosen_scope(parser, args.chain)
+    try:
+        text = clean_description(args.text)
+    except ValueError as reason:
+        parser.error(str(reason))
+    return edit_existing([{"address": address, "scope": scope}], args.json, description=text)
+
+
+def edit_existing(items, as_json, *, description=None):
+    """Read one snapshot, update exact scopes, and verify every saved record."""
+    renaming = description is None
     unconfirmed = False
     try:
-        book, token = book_url(), client_key()
-        current = next((record for record in records_of(book)
-                        if record["address"] == address and record["scope"] == scope), None)
-        if current is None:
-            sys.exit(f"{PROG}: {address} is not named on {scope_name(scope)}; use add first")
-        if (current.get("description") or "") != text:
-            version = current.get("version")
-            if not isinstance(version, str) or not version:
-                raise Unavailable("the book returned a record without a version; nothing was described")
-            change = {"address": address, "scope": scope, "tags": current["tags"],
-                      "version": version, "description": text}
+        book, token = connection()
+        records = records_of(book, token)
+        changes = []
+        for item in items:
+            address, scope = item["address"], item["scope"]
+            current = records.get(address, {}).get(scope)
+            if current is None:
+                sys.exit(f"{PROG}: {address} is not named on {scope_name(scope)}. Please use add for a new record")
+            change = {"address": address, "scope": scope, "version": current["version"], "tags": current["tags"]}
+            if renaming:
+                name = item["tags"][0]
+                change["tags"] = [name, *(tag for tag in current["tags"][1:] if tag.casefold() != name.casefold())]
+                if change["tags"] == current["tags"]:
+                    continue
+            else:
+                if current.get("description", "") == description:
+                    continue
+                change["description"] = description
+            changes.append(change)
+        if changes:
             unconfirmed = True
-            status, body = request(book + "/tags", method="PUT", token=token, body={"changes": [change]})
+            status, body = request(book + "/tags", method="PUT", token=token, body={"changes": changes})
             if status != 200:
                 unconfirmed = write_unconfirmed(status)
                 if status == 409:
-                    raise Unavailable("saved elsewhere; nothing was described. Look up and review before retrying")
+                    result = "nothing was renamed" if renaming else "the description was not saved"
+                    raise Unavailable(f"saved elsewhere, {result}. Review the current record first")
                 raise Unavailable(f"the book answered {status}")
             saved = body.get("records") if isinstance(body, dict) else None
-            if (not isinstance(saved, list) or len(saved) != 1 or not readable(saved[0])
-                    or any(saved[0].get(key) != change[key] for key in ("address", "scope", "tags"))
-                    or (saved[0].get("description") or "") != text
-                    or not isinstance(saved[0].get("version"), str) or not saved[0]["version"]):
-                raise Unavailable("the book did not confirm the description")
-            current = saved[0]
+            if not isinstance(saved, list) or len(saved) != len(changes):
+                raise Unavailable("the book did not confirm every change")
+            for row, change in zip(saved, changes):
+                scopes = records[change["address"]]
+                previous = scopes[change["scope"]]
+                if (not readable(row) or any(row[k] != change[k] for k in ("address", "scope", "tags"))
+                        or row["version"] == change["version"] or row.get("source") != previous.get("source")
+                        or row.get("description", "") != change.get("description", previous.get("description", ""))):
+                    raise Unavailable("the book confirmed a different record")
+                scopes[change["scope"]] = row
     except Unconfigured as reason:
         sys.exit(f"{PROG}: {reason}")
     except Unavailable as reason:
         problem = str(reason)
         if unconfirmed:
-            problem += ". Whether the description landed is unknown; do not retry blindly"
-        if args.json:
+            problem += ". The outcome is unknown. Check the book before retrying"
+        if as_json:
             print(json.dumps({"results": [], "error": problem, "unconfirmed": unconfirmed}, indent=2))
         print(f"{PROG}: {problem}", file=sys.stderr)
         return 2
 
-    if args.json:
-        report([entry(current)], book, True)
+    if renaming or as_json:
+        report([entry(records[item["address"]][item["scope"]]) for item in items], book, as_json)
     else:
-        print(f"{short(address)}  {scope_name(scope)}  Description {'saved' if text else 'cleared'}")
+        print(f"{short(address)}  {scope_name(scope)}  Description {'saved' if description else 'cleared'}")
     return 0
 
 
@@ -721,8 +645,12 @@ def describe(argv: list[str]) -> int:
 
 USAGE = f"""usage: {PROG} <command> [options]
 
-  keys     create, list or revoke named API keys locally
-  serve    run the address book
+  serve    run a private book on this machine
+  keys     create, list or revoke named keys on the server
+  backup   save a complete SQLite snapshot on the server
+  restore  load a snapshot into a fresh data directory
+
+  connect  set up this CLI with a private server link
   lookup   what your book calls an Ethereum address
   add      record a name your work established
   rename   correct an existing primary name
@@ -738,24 +666,21 @@ def main() -> int:
         print(USAGE, end="")
         return 0
     name, rest = argv[0], argv[1:]
-    if name == "keys":
-        from book_keys import main as manage_keys
-        return manage_keys(rest)
-    if name == "serve":
-        # The only import of the web framework, and only when serving.
-        from server import main as run_server
-        sys.argv = [f"{PROG} serve", *rest]
-        run_server()
-        return 0
-    if name == "lookup":
-        return lookup(rest)
-    if name == "add":
-        return add(rest)
-    if name == "rename":
-        return rename(rest)
-    if name == "describe":
-        return describe(rest)
-    sys.exit(f"{PROG}: no such command: {name!r}. Try: {', '.join(COMMANDS)}")
+    commands = {"keys": manage_keys, "connect": connect, "lookup": lookup,
+                "add": add, "rename": rename, "describe": describe}
+    try:
+        if name in commands:
+            return commands[name](rest)
+        if name in {"backup", "restore"}:
+            from book_backup import main as snapshot
+            return snapshot(name, rest)
+        if name == "serve":
+            from server import main as run_server
+            run_server(rest)
+            return 0
+    except (InvalidBook, sqlite3.Error, OSError) as error:
+        sys.exit(f"{PROG}: {error}")
+    sys.exit(f"{PROG}: no such command: {name!r}. Try '{PROG} --help'.")
 
 
 if __name__ == "__main__":

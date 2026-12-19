@@ -1,102 +1,75 @@
-import { matchesDraft, validateRecord, validateSnapshot } from '../shared.js';
+import { matchesDraft, validKey, validateRecord, validateSnapshot } from '../shared.js';
 
-// A book kept by a server the person runs. This is only the transport: the
-// store above it owns the cached copy, so an unreachable server costs freshness
-// and not the book itself.
-// The server applies a batch inside one transaction, and its own limit is
-// 5,000 changes. So a confirmed write is one request: splitting it would let
-// half a book land and call it done. Anything larger is refused before it is
-// sent, which the view enforces before anyone confirms.
-const BATCH = 5000;
-// Long enough for a server on the other end of a private network, short enough
-// that nobody watches a button say "Saving…" wondering whether to press it
-// again. A file carried in is the one write that can honestly take longer: it
-// is thousands of records in one transaction, and giving up on one that is
-// still being applied only buys an uncertain write to reconcile afterwards.
-const TIMEOUT = 5000;
-const BATCH_TIMEOUT = 20000;
+const MAX_CHANGES = 5000;
 
-export function createServerBook({ url, token, fetch: fetcher = globalThis.fetch }) {
+export function createServerBook({ url, token, session, fetch: fetcher = globalThis.fetch }) {
+  if (session ? token !== undefined || !/^[0-9a-f]{32}$/.test(session) : !validKey(token)) throw new Error('Use a complete book key.');
   let readOnly = true;
-  async function request(path, { headers = {}, timeout = TIMEOUT, ...options } = {}) {
+
+  async function request({ mark, changes }) {
+    const headers = session ? { 'X-0xtagger-Session': session } : { Authorization: `Bearer ${token}` };
+    if (mark) headers['If-None-Match'] = mark;
+    if (changes) headers['Content-Type'] = 'application/json';
     let response;
     try {
-      response = await fetcher(url + path, {
-        ...options, redirect: 'error', cache: 'no-store', credentials: 'omit',
-        signal: AbortSignal.timeout(timeout),
-        headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...headers },
+      response = await fetcher(url + '/tags', {
+        headers, redirect: 'error', cache: 'no-store',
+        ...(session ? { mode: 'same-origin', credentials: 'same-origin' } : { credentials: 'omit' }),
+        signal: AbortSignal.timeout(changes?.length > 1 ? 20000 : 5000),
+        ...(changes && { method: 'PUT', body: JSON.stringify({ changes }) }),
       });
     } catch {
-      // One line, whichever way it failed. A write that never answered may
-      // well have landed, so nothing here says it did not: what the book now
-      // holds is checked before anything is sent again, and that is the
-      // store's business rather than something to read in a popover.
+      // A timed-out write may still have landed. The store reconciles it before retrying.
       throw new Error('That server could not be reached.');
     }
-    const mark = response.headers?.get?.('ETag') || null;
-    if (!options.method && (response.ok || response.status === 304)) {
-      readOnly = response.headers?.get?.('X-0xtagger-Role') !== 'writer';
-    } else if (response.status === 401 || response.status === 403) {
-      readOnly = true;
+    const etag = response.headers.get('ETag');
+    if (!changes && (response.ok || response.status === 304)) {
+      readOnly = response.headers.get('X-0xtagger-Role') !== 'writer';
+      if (response.status === 304 && mark) return { records: null, mark: etag || mark };
     }
-    // The book has not changed since the copy we hold, so there is no body.
-    if (response.status === 304) return { unchanged: true, mark };
+    if (response.status === 401 || response.status === 403) readOnly = true;
+    if (response.status === 401) {
+      const error = new Error(session ? 'Your sign-in expired. Enter your book key again.' :
+        'This book rejected the access key. Check that it belongs to this server.');
+      error.status = 401;
+      throw error;
+    }
     let body;
     try { body = await response.json(); }
     catch { throw new Error('That server returned an unreadable reply.'); }
     if (!response.ok) {
-      const error = new Error(response.status === 401 ? 'This book rejected the access key. Check that it belongs to this server.' :
-        typeof body.detail === 'string' ? body.detail : 'That server rejected the request.');
+      const error = new Error(typeof body?.detail === 'string' ? body.detail : 'That server rejected the request.');
       error.status = response.status;
-      if (response.status === 409) {
-        if (body.current !== undefined) error.current = body.current === null ? null : validateRecord(body.current);
-        if (Array.isArray(body.conflicts)) error.conflicts = body.conflicts.length;
+      // Only a conflict for this exact edit can replace a record in the cache.
+      if (response.status === 409 && changes?.length === 1 && !changes[0].only_if_unnamed) {
+        const conflict = body?.conflicts?.[0];
+        if (conflict?.address === changes[0].address && conflict.scope === changes[0].scope) {
+          error.current = conflict.current === null ? null : validateRecord(conflict.current);
+        }
       }
       throw error;
     }
-    return { body, mark };
-  }
-
-  function confirm(saved, { address, scope, tags, description }) {
-    if ((saved && (saved.address !== address || saved.scope !== scope ||
-         !matchesDraft(saved, { tags, description }))) ||
-        (!saved && tags.length) || (saved && !tags.length)) {
-      throw new Error('That server confirmed a different record. Refresh before trying again.');
+    if (!changes) return { records: validateSnapshot(body), mark: etag };
+    if (!Array.isArray(body?.records) || body.records.length !== changes.length) {
+      throw new Error('That server confirmed a different number of records. Refresh before trying again.');
     }
-    return saved;
-  }
-
-  async function put({ address, scope, tags, version, source, description }) {
-    const { body } = await request(`/tags/${encodeURIComponent(scope)}/${address}`, {
-      method: 'PUT', body: JSON.stringify({ tags, version, source: source ?? null, description }),
+    return body.records.map((value, index) => {
+      const saved = value === null ? null : validateRecord(value);
+      const draft = changes[index];
+      if ((saved && (saved.address !== draft.address || saved.scope !== draft.scope)) || !matchesDraft(saved, draft)) {
+        throw new Error('That server confirmed a different record. Refresh before trying again.');
+      }
+      return saved;
     });
-    return confirm(body.record === null ? null : validateRecord(body.record), { address, scope, tags, description });
   }
 
   return {
     get readOnly() { return readOnly; },
-    put,
-    // The mark is what the server last said this book was. Handing it back lets
-    // the server answer "nothing changed" in a couple of hundred bytes, which
-    // is the answer almost every sync gets.
-    async load(mark) {
-      const answer = await request('/tags', { headers: mark ? { 'If-None-Match': mark } : {} });
-      if (answer.unchanged) return { records: null, mark: answer.mark || mark };
-      return { records: validateSnapshot(answer.body), mark: answer.mark };
-    },
-    // A file carried in is one decision, so it is one request the server
-    // applies whole: all of it lands or none of it does.
-    async putMany(wanted) {
-      if (wanted.length > BATCH) {
-        throw new Error(`A single write carries at most ${BATCH.toLocaleString()} addresses.`);
-      }
-      const changes = wanted.map(({ source, ...change }) => ({ ...change, source: source ?? null }));
-      const { body } = await request('/tags', { method: 'PUT', body: JSON.stringify({ changes }), timeout: BATCH_TIMEOUT });
-      if (!Array.isArray(body.records) || body.records.length !== changes.length) {
-        throw new Error('That server confirmed a different number of records. Refresh before trying again.');
-      }
-      return body.records.map((record, index) =>
-        confirm(record === null ? null : validateRecord(record), changes[index]));
+    load: mark => request({ mark }),
+    async put(changes) {
+      // Never split one reviewed import across multiple transactions.
+      if (changes.length > MAX_CHANGES) throw new Error(`A single write carries at most ${MAX_CHANGES.toLocaleString()} addresses.`);
+      return request({ changes });
     },
   };
 }

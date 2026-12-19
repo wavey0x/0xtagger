@@ -23,9 +23,7 @@ with tempfile.TemporaryDirectory(prefix='0xtagger-test-') as directory:
     if args.web:
         from fastapi import FastAPI
         app = FastAPI()
-        app.mount('/0xtagger', fixture_book(root / 'book.sqlite3',
-                                           writer='test-only_writer'.ljust(43, 'A'),
-                                           reader='test-only_reader'.ljust(43, 'A')))
+        app.mount('/0xtagger', fixture_book(root / 'book.sqlite3'))
     else:
         app = fixture_book(root / 'book.sqlite3')
     uvicorn.run(app, host='127.0.0.1', port=args.port, access_log=False, proxy_headers=False, **options)

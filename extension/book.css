@@ -3,11 +3,15 @@ html {
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
-  --book-top: max(var(--safe-top), var(--viewport-top, 0px));
+  --book-top: calc(var(--safe-top) + var(--viewport-top, 0px));
+  --viewport-bottom: max(0px, 100dvh - var(--viewport-end, 100dvh));
   --book-bottom: max(var(--safe-bottom), var(--viewport-bottom, 0px));
   scroll-padding-block: calc(84px + var(--safe-top)) calc(16px + var(--safe-bottom)); scrollbar-gutter: stable both-edges;
 }
 body { padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left); }
+/* On iOS the layout viewport still extends behind the keyboard. Leave
+   enough scroll range for a short list or a single new-address form. */
+body:has(.book:not([hidden])) { padding-bottom: var(--book-bottom); }
 html:has(dialog[open],#editor-host.editing) { overflow: hidden; }
 .brand-mark { background: var(--0xtagger-accent); mask: url(icons/mark.svg) center / contain no-repeat; }
 dialog h2[tabindex="-1"] { outline: none; }
@@ -110,6 +114,17 @@ td strong span { display: block; margin-top: 1px; font-size: 12px; color: var(--
 #empty p { margin: 0; font-size: 17px; letter-spacing: -.025em; font-weight: 700; }
 #empty small { display: block; margin-top: 6px; color: var(--0xtagger-muted); font-size: 13px; text-wrap: balance; }
 #empty > button { max-width: 100%; margin-top: 8px; overflow-wrap: anywhere; }
+#destination { margin: 9px 0 0; overflow-wrap: anywhere; font-size: 13px; font-weight: 600; }
+#destination:empty { display: none; }
+.setup-note { margin-top: 12px; color: var(--0xtagger-muted); font-size: 13px; }
+.setup-note > summary { width: fit-content; color: var(--0xtagger-accent); }
+.setup-choice { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin: 10px 0 8px; font-size: 12px; font-weight: 550; }
+.setup-choice [role=group] { display: flex; padding: 3px; background: var(--0xtagger-soft); border-radius: 8px; }
+.setup-choice button { padding: 5px 10px; font-size: 12px; border-radius: 6px; }
+.setup-choice .quiet[aria-pressed=true] { background: var(--0xtagger-panel); color: var(--0xtagger-accent); box-shadow: 0 1px 3px #0001, 0 0 0 1px color-mix(in srgb, var(--0xtagger-accent) 32%, transparent); }
+.setup-command { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 6px; padding: 10px 6px 10px 12px; border-radius: 9px; background: var(--0xtagger-soft); }
+.setup-command code { color: var(--0xtagger-ink); overflow-wrap: anywhere; text-wrap: balance; hyphens: none; user-select: all; font: 12px/1.5 ui-monospace, monospace; }
+.setup-command .icon:is(:hover,:focus-visible,.confirmed) { color: var(--0xtagger-accent); }
 #quick-add code { display: block; margin-top: 6px; text-wrap: balance; }
 #quick-add form { display: flex; justify-content: center; align-items: flex-start; flex-wrap: wrap; margin: 18px auto 0; gap: 8px; }
 #quick-network { max-width: 330px; }
@@ -203,8 +218,13 @@ td strong span { display: block; margin-top: 1px; font-size: 12px; color: var(--
   #phone { margin-right: 0; padding-inline: 9px; }
   #phone span,.search-field kbd { display: none; }
   .book-tools { padding: 10px; gap: 8px; }
-  #filter { padding-inline: 6px; }
-  #filter:not(.active) span { display: none; }
+  #filter { position: relative; padding-inline: 6px; }
+  #filter span { display: none; }
+  #filter.active::after {
+    content: attr(data-count); position: absolute; top: 2px; right: 2px;
+    min-width: 15px; line-height: 15px; font-size: 10px; border-radius: 9px;
+    background: var(--0xtagger-accent-fill); color: var(--0xtagger-on-accent);
+  }
   #filter svg { width: 18px; height: 18px; }
   .search-field { gap: 7px; padding-left: 9px; }
   #filters { gap: 5px; }
@@ -316,6 +336,13 @@ td strong span { display: block; margin-top: 1px; font-size: 12px; color: var(--
   input:not([type="checkbox"]),.search-field #search,.search-field #search:focus,#manual-address,.scope-picker > input,.select-wrap select,#filters select { font-size: 16px; }
   .search-field #search::placeholder { font-size: 14px; }
   #review input[type="checkbox"] { width: 19px; height: 19px; }
+  /* Keep the address, network and action together while typing on a phone. */
+  #empty:has(#quick-add:not([hidden])) { padding-block: 18px; }
+  #empty:has(#quick-add:not([hidden])) > i {
+    display: inline-grid; width: 28px; height: 28px; margin: 0 5px 0 0; vertical-align: middle;
+  }
+  #empty:has(#quick-add:not([hidden])) > p { display: inline; vertical-align: middle; }
+  #quick-add button { min-height: 44px; }
 }
 @media (max-width: 359px) {
   .search-field #search::placeholder { font-size: 13px; }
@@ -349,7 +376,12 @@ body:has(#welcome:not([hidden])) {
 #book-host { min-height: 1lh; margin: 0 0 26px; overflow-wrap: anywhere; font-size: 13px; }
 #key-count { float: right; font-variant-numeric: tabular-nums; font-weight: 500; }
 #book-key { min-height: 44px; }
-#unlock .primary { width: 100%; min-height: 44px; margin-top: 16px; font-size: 14px; }
+#remember-choice { display: flex; align-items: center; gap: 9px; min-height: 44px; margin: 6px 0 0; cursor: pointer; font-weight: 500; }
+#remember-choice input { width: 18px; height: 18px; margin: 0; }
+#unlock[hidden] ~ :is(#web-help,#install-app) { display: none; }
+#welcome .primary { width: 100%; min-height: 44px; margin-top: 8px; font-size: 14px; }
+#resume p { margin: 0 0 8px; font-weight: 600; }
+#forget { width: 100%; margin-top: 6px; }
 #welcome #install-app { width: 100%; margin-top: 18px; }
 
 /* The same sheet shows either a checksummed wallet or a server link. */
@@ -387,7 +419,8 @@ body:has(#welcome:not([hidden])) {
   #welcome h1 { margin-top: clamp(26px, 6svh, 60px); font-size: clamp(25px, 7vw, 29px); }
   #book-host { font-size: 14px; margin-bottom: 30px; }
   #book-key { background: var(--0xtagger-panel); }
-  #book-key,#unlock .primary { min-height: 50px; border-radius: 12px; padding-inline: 14px; font-size: 16px; }
+  #book-key,#welcome .primary { min-height: 50px; border-radius: 12px; padding-inline: 14px; font-size: 16px; }
+  #remember-choice { font-size: 14px; }
   #welcome #install-app { font-size: 14px; }
   dialog.panel { border-radius: 20px; padding: 16px 20px 20px; }
   #options-dialog,#install-dialog { margin-block: auto 12px; }

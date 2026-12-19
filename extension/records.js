@@ -25,11 +25,7 @@ const settled = transaction => new Promise((resolve, reject) => {
   transaction.onabort = () => reject(transaction.error || new Error('That write did not finish.'));
 });
 
-export function createRecords({ indexedDB: factory = globalThis.indexedDB, keyRange = globalThis.IDBKeyRange, now = Date.now } = {}) {
-  // A version only has to differ from the one before it. Counting forward from
-  // the clock keeps two saves within the same millisecond apart.
-  let last = 0;
-  const stamp = () => { last = Math.max(now(), last + 1); return last.toString(36); };
+export function createRecords({ indexedDB: factory = globalThis.indexedDB, keyRange = globalThis.IDBKeyRange } = {}) {
   const book = id => keyRange.bound([id], [id, []]);
 
   // One connection, kept for as long as this worker lives. A failed open is
@@ -69,7 +65,7 @@ export function createRecords({ indexedDB: factory = globalThis.indexedDB, keyRa
   // A record with no tags is a record removed, the same as everywhere else.
   function store(records, id, { address, scope, tags, version, source, description }) {
     if (!tags.length) { records.delete([id, scope, address]); return null; }
-    const saved = { address, scope, tags, version: version || stamp(), ...(source ? { source } : {}), ...(description ? { description } : {}) };
+    const saved = { address, scope, tags, version: version ?? crypto.randomUUID(), ...(source ? { source } : {}), ...(description ? { description } : {}) };
     records.put({ book: id, ...saved });
     return saved;
   }
@@ -77,11 +73,8 @@ export function createRecords({ indexedDB: factory = globalThis.indexedDB, keyRa
   return {
     async load(id) {
       const [records, meta] = await begin('readonly');
-      const [held, revision] = await Promise.all([wrap(records.getAll(book(id))), wrap(meta.get(REVISION))]);
-      return {
-        records: validateSnapshot({ records: held }),
-        revision: Number.isSafeInteger(revision?.value) ? revision.value : 0,
-      };
+      const [held, revision] = await Promise.all([wrap(records.getAll(book(id))), standing(meta)]);
+      return { records: validateSnapshot({ records: held }), revision };
     },
     // One tag list, against the version it was read at. The check and the write are
     // the same transaction, so nothing can land between them.
@@ -98,8 +91,8 @@ export function createRecords({ indexedDB: factory = globalThis.indexedDB, keyRa
       }
       // Where a record came from is settled when it is created. A later save
       // changes its tags, never the history of how it got here.
-      const saved = store(records, id, { address, scope, tags, version: stamp(),
-        source: existing?.source ?? source, description: description ?? existing?.description });
+      const saved = store(records, id, { address, scope, tags,
+        source: existing ? existing.source : source, description: description ?? existing?.description });
       const revision = await bumped(meta);
       await settled(transaction);
       return { record: saved, revision };

@@ -50,13 +50,13 @@ button.confirmed:disabled { opacity: 1; }
   .description[open] textarea, #custom-color[open] .look-custom, .foot button:not([hidden]) {
     animation: tagger-reveal var(--0xtagger-touch);
   }
-  #look:not([hidden]), section#server:not([hidden]), .editor.popup, #home.returning:not([hidden]),
+  #look:not([hidden]), .editor.popup, #home.returning:not([hidden]),
   #lookup-result:is([data-step="detail"], [data-step="back"]) {
     animation: tagger-forward var(--0xtagger-move);
   }
   #home.returning, #lookup-result[data-step="back"] { --0xtagger-direction: -6px; }
   #lookup-result[data-step="detail"] { --0xtagger-direction: 6px; }
-  .lookup-error:not(:empty), .setup-note[open] p, .scope-picker input:not([hidden]) {
+  .lookup-error:not(:empty), .scope-picker input:not([hidden]) {
     animation: tagger-reveal var(--0xtagger-touch);
   }
 

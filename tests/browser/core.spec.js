@@ -329,7 +329,7 @@ test('the tag that opened the editor closes it, saving the draft; the close butt
     const shadow = host.attachShadow({ mode: 'open' });
     await editorStyles(shadow);
     window.closings = 0;
-    createEditor(shadow, { address, state: window.state, save: async draft => { window.saves.push(draft); }, close: () => { window.closings += 1; } });
+    createEditor(shadow, { address, scope: 'global', state: window.state, save: async draft => { window.saves.push(draft); }, close: () => { window.closings += 1; } });
   }, address);
   await input(page).fill('Kept by closing');
   await page.getByRole('button', { name: 'Save and close editor' }).click();
@@ -357,7 +357,7 @@ test('a click into another frame of the page counts as clicking away, whichever 
     const { createPageController } = await import('/extension/page.js');
     window.saves = [];
     window.controller = await createPageController({ framed: true, url: () => new URL('https://etherscan.io/accounts'), report: () => {},
-      state: { books: [{ id: 'book-1', name: 'default', where: 'On this device' }], activeBook: 'book-1', bookName: 'default', bookKind: 'device', stateRevision: 1, records: [record] },
+      state: { activeBook: 'book-1', bookName: 'default', multipleBooks: false, stateRevision: 1, records: [record] },
       save: async draft => { window.saves.push(draft); return {}; } });
   }, { address, record });
   const inner = page.frameLocator('#table');
@@ -484,7 +484,7 @@ test('switching address books resets comparisons, preserve source-bound drafts a
   await input(page).fill('Local draft');
   await page.getByRole('switch', { name: 'Show my tags for this address' }).click();
   await page.evaluate(() => window.controller.updateState({ ...window.state, stateRevision: 4, activeBook: 'book-2', bookName: 'Team',
-      books: [...window.state.books, { id: 'book-2', name: 'Team', where: 'remote.example' }],
+      multipleBooks: true,
       records: [{ ...window.state.records[0], tags: ['Remote'] }] }));
   await expect(page.locator('#first')).toHaveAttribute('data-0xtagger-tag', 'Remote');
   await expect(page.locator('.notice')).toContainText('You switched to Team');

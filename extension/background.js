@@ -1,4 +1,5 @@
 import { COLORS } from './colors.js';
+import { createRecords } from './records.js';
 import { createStore } from './store.js';
 import { hostPermission, validateImport } from './shared.js';
 import { normalizeLook } from './look.js';
@@ -8,7 +9,7 @@ let look = normalizeLook();
 let writingLook = Promise.resolve();
 let editMenuVisible;
 const health = new Map();
-const store = createStore({ storage: chrome.storage.local, notify: broadcast });
+const store = createStore({ local: createRecords(), storage: chrome.storage.local, notify: broadcast });
 const ready = initialize();
 
 function siteOrigin(value) {
@@ -148,7 +149,10 @@ function pageRecord(record) {
   const { description, ...visible } = record;
   return visible;
 }
-const pageState = state => ({ ...state, records: state.records.map(pageRecord) });
+// The inline editor needs the active book, never a list of other books or servers.
+const pageState = ({ activeBook, bookName, books, readOnly, stateRevision, records }) => ({
+  activeBook, bookName, multipleBooks: books.length > 1, readOnly, stateRevision, records: records.map(pageRecord),
+});
 
 function broadcast(state, change) {
   if (editMenuVisible !== !state.readOnly) {
@@ -190,6 +194,11 @@ function trustedView(sender) {
       return url.origin === expected.origin && url.pathname === expected.pathname;
     });
   } catch { return false; }
+}
+
+async function selectedSite({ tabId, origin }) {
+  if (siteOrigin((await chrome.tabs.get(tabId)).url) !== origin) throw new Error('The tab changed. Reopen 0xtagger.');
+  return origin;
 }
 
 async function handle(message, sender) {
@@ -249,11 +258,11 @@ async function handle(message, sender) {
   // them. The answer is held for the book page to review, and the write that
   // may follow is an ordinary Import from a trusted view.
   if (message.type === 'Harvest') {
-    const tab = await chrome.tabs.get(message.tabId);
-    const origin = siteOrigin(tab.url);
+    const origin = await selectedSite(message);
     if (!sites[origin]) throw new Error('Enable this website first.');
     const answer = await send(message.tabId, { type: 'Harvest' });
-    const records = validateImport(answer?.records || []);
+    if (!answer) throw new Error('Refresh this tab to import names.');
+    const records = validateImport(answer.records);
     if (records.length) await chrome.storage.session.set({ pendingImport: { records, origin } });
     return { count: records.length, origin };
   }
@@ -275,7 +284,6 @@ async function handle(message, sender) {
       for (const tab of tabs) {
         if (tab.url && /^https?:/.test(tab.url) && sites[new URL(tab.url).origin]) send(tab.id, { type: 'Look', look }, {});
       }
-      return { look };
     });
     return writingLook;
   }
@@ -285,8 +293,7 @@ async function handle(message, sender) {
   // Which website the switch was flipped for, said before Chrome is asked, so
   // the answer can be honoured whether or not this popup is still here for it.
   if (message.type === 'Enabling') {
-    const origin = siteOrigin((await chrome.tabs.get(message.tabId)).url);
-    if (origin !== message.origin) throw new Error('The tab changed. Reopen 0xtagger.');
+    const origin = await selectedSite(message);
     await chrome.storage.session.set({ pendingSite: { origin, at: Date.now() } });
     return {};
   }
@@ -296,8 +303,7 @@ async function handle(message, sender) {
     return {};
   }
   if (message.type === 'Site') {
-    const origin = siteOrigin((await chrome.tabs.get(message.tabId)).url);
-    if (message.origin && origin !== message.origin) throw new Error('The tab changed. Reopen 0xtagger.');
+    const origin = await selectedSite(message);
     if (message.enabled) {
       if (!await chrome.permissions.contains({ origins: [hostPermission(origin)] })) throw new Error('Allow access to this website first.');
       await enableSite(origin);
@@ -305,11 +311,10 @@ async function handle(message, sender) {
     return { sites };
   }
   if (message.type === 'Retry') {
-    const tab = await chrome.tabs.get(message.tabId);
-    const origin = siteOrigin(tab.url);
-    if (!sites[origin] || origin !== message.origin) throw new Error('Reopen 0xtagger on the enabled website.');
-    const result = await send(tab.id, { type: 'Retry' });
-    if (!result) await attach(tab.id, origin);
+    const origin = await selectedSite(message);
+    if (!sites[origin]) throw new Error('Enable this website first.');
+    const result = await send(message.tabId, { type: 'Retry' });
+    if (!result) await attach(message.tabId, origin);
     return { health: result?.health && { ...result.health, origin } };
   }
   throw new Error('Unknown extension action.');

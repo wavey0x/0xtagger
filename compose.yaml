@@ -1,0 +1,20 @@
+name: 0xtagger
+services:
+  book:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8712:8712"
+    volumes:
+      - book:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8712/', timeout=3).close()"]
+      interval: 30s
+      start_interval: 1s
+      start_period: 10s
+      timeout: 5s
+volumes:
+  book:

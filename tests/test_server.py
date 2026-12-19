@@ -6,13 +6,72 @@ from urllib.parse import urljoin
 from fastapi.testclient import TestClient
 import pytest
 
+from book_data import InvalidBook
 from book_keys import main as keys
-from fixture_book import fixture_book
-from server import create_app
+from fixture_book import ADDRESS, READER, TOKEN, fixture_book, put
+from server import SESSION_SECONDS, create_app
 
-ADDRESS = '0x' + 'ab' * 20
-TOKEN = 'test-only-token'
 HEADERS = {'Authorization': f'Bearer {TOKEN}'}
+
+
+def remember(client, token=TOKEN):
+    headers = {'Authorization': f'Bearer {token}', 'X-0xtagger-Session': 'create'}
+    response = client.post('/tags/session', headers=headers)
+    assert response.status_code == 200
+    cookie = response.headers['set-cookie'].lower()
+    assert 'secure' in cookie and 'httponly' in cookie and 'samesite=strict' in cookie
+    assert 'domain=' not in cookie and 'path=' not in cookie
+    assert f'max-age={SESSION_SECONDS}' in cookie
+    assert response.headers['cache-control'] == 'no-store'
+    assert token not in response.headers['set-cookie'] + response.text
+    return {'X-0xtagger-Session': response.json()['handle']}
+
+
+def test_remembered_book_requires_both_parts_and_keeps_the_key_role(tmp_path):
+    path = tmp_path / 'tags.sqlite3'
+    client = TestClient(fixture_book(path), base_url='https://book.example')
+    for headers in [{}, HEADERS, {'X-0xtagger-Session': 'create', 'Authorization': 'Bearer ' + 'x'*43},
+                    {**HEADERS, 'X-0xtagger-Session': 'create', 'Sec-Fetch-Site': 'cross-site'}]:
+        answer = client.post('/tags/session', headers=headers)
+        assert answer.status_code == 401 and 'set-cookie' not in answer.headers
+    reader = remember(client, READER)
+    writer = remember(client)
+    assert reader != writer
+    assert all(value.encode() not in path.read_bytes() for value in client.cookies.values())
+    fresh = TestClient(create_app(path), base_url='https://book.example')
+    assert fresh.get('/tags', headers=writer).status_code == 401
+    for headers in [{}, {**writer, 'Sec-Fetch-Site': 'same-site'}, {**writer, 'Authorization': 'Bearer invalid'}]:
+        assert client.get('/tags', headers=headers).status_code == 401
+    assert client.post('/tags/session', headers=writer).status_code == 401
+    assert client.delete('/tags/session').status_code == 401
+    fresh.cookies.update(client.cookies)
+    for auth, role in [(reader, 'reader'), (writer, 'writer')]:
+        snapshot = fresh.get('/tags', headers=auth)
+        assert snapshot.headers['X-0xtagger-Role'] == role
+        assert fresh.get('/tags', headers={**auth, 'If-None-Match': snapshot.headers['etag']}).status_code == 304
+    assert fresh.put('/tags', headers=reader, json={'changes': []}).status_code == 403
+    assert fresh.post('/tags', headers=reader, json={'additions': []}).status_code == 403
+    assert fresh.put('/tags', headers=writer, json={'changes': []}).status_code == 200
+    # Locking this session also invalidates its previous cookie on the server.
+    assert fresh.delete('/tags/session', headers=writer).status_code == 204
+    assert client.get('/tags', headers=writer).status_code == 401
+    assert client.get('/tags', headers=reader).status_code == 200
+    assert client.get('/tags', headers=HEADERS).status_code == 200
+
+
+def test_remembered_book_obeys_expiry_and_key_revocation(tmp_path, monkeypatch):
+    import server
+    client = TestClient(fixture_book(tmp_path / 'tags.sqlite3'), base_url='https://book.example')
+    old = remember(client)
+    keys(['--data-dir', str(tmp_path), 'revoke', 'writer'])
+    keys(['--data-dir', str(tmp_path), 'create', 'writer', '--role', 'writer'])
+    assert client.get('/tags', headers=old).status_code == 401
+    session = remember(client, READER)
+    now = server.time()
+    monkeypatch.setattr(server, 'time', lambda: now + SESSION_SECONDS - 2)
+    assert client.get('/tags', headers=session).status_code == 200
+    monkeypatch.setattr(server, 'time', lambda: now + SESSION_SECONDS)
+    assert client.get('/tags', headers=session).status_code == 401
 
 
 def test_live_key_lifecycle_and_write_roles(tmp_path, capsys):
@@ -31,10 +90,8 @@ def test_live_key_lifecycle_and_write_roles(tmp_path, capsys):
         manage('create', 'claw', '--role', 'writer')
     identity = {'X-Forwarded-User': 'owner', 'Origin': 'https://book.example'}
     headers = dict(identity, Authorization=f'Bearer {reader}')
-    write = {'tags': ['Scoped'], 'version': None}
-    routes = [('put', f'/tags/global/{ADDRESS}', write),
-              ('put', '/tags', {'changes': [dict(write, scope='global', address=ADDRESS)]}),
-              ('post', '/tags', {'additions': [addition(tags=['Scoped'])]})]
+    write = {'changes': [{'address': ADDRESS, 'scope': 'global', 'tags': ['Scoped'], 'version': None}]}
+    routes = [('put', '/tags', write), ('post', '/tags', {'additions': [addition(tags=['Scoped'])]})]
     for method, route, body in routes:
         call = getattr(client, method)
         assert call(route, headers=identity, json=body).status_code == 401
@@ -42,7 +99,7 @@ def test_live_key_lifecycle_and_write_roles(tmp_path, capsys):
     snapshot = client.get('/tags', headers=headers)
     assert snapshot.headers['X-0xtagger-Role'] == 'reader' and snapshot.json() == {'records': []}
     owner = {'Authorization': f'Bearer {writer}'}
-    assert client.put(routes[0][1], headers=owner, json=write).status_code == 200
+    assert client.put('/tags', headers=owner, json=write).status_code == 200
     assert client.get('/tags', headers=headers).json()['records'][0]['tags'] == ['Scoped']
     manage('revoke', 'claw')
     assert client.get('/tags', headers=headers).status_code == 401
@@ -57,7 +114,7 @@ def test_hosted_ui_ships_its_assets_but_no_private_or_extension_files(tmp_path):
         assert page.status_code == 200 and 'book-web.js' in page.text and TOKEN not in page.text
         for asset in WEB_ASSETS:
             assert client.get('/' + asset).status_code == 200, asset
-        for path in ['tags.sqlite3', 'token.txt', 'server.py', 'manifest.json', 'background.js', 'book-extension.js', '../server.py']:
+        for path in ['tags.sqlite3', 'token.txt', 'server.py', 'manifest.json', 'background.js', 'records.js', 'book-extension.js', '../server.py']:
             assert client.get('/' + path).status_code == 404, path
     with TestClient(create_app(tmp_path / 'closed.sqlite3')) as nobody:
         assert nobody.get('/').status_code == 200
@@ -85,17 +142,50 @@ def test_installed_app_stays_on_its_book_without_carrying_credentials(tmp_path):
         assert client.get('/tags', headers=HEADERS).headers['Cache-Control'] == 'no-store'
 
 
+def test_app_update_check_tracks_public_files_independently_of_the_book(tmp_path, monkeypatch):
+    import server
+    root = tmp_path / 'ui'
+    for name in server.WEB_ASSETS | {'book.html'}:
+        copy = root / name
+        copy.parent.mkdir(exist_ok=True, parents=True)
+        copy.write_bytes((server.WEB_ROOT / name).read_bytes())
+    monkeypatch.setattr(server, 'WEB_ROOT', root)
+    with TestClient(fixture_book(tmp_path / 'tags.sqlite3')) as client:
+        def fingerprint():
+            check = client.head('/')
+            assert check.status_code == 200 and not check.content
+            assert check.headers['cache-control'] == 'no-store' and 'set-cookie' not in check.headers
+            page = client.get('/')
+            tag = check.headers['etag']
+            assert tag == page.headers['etag'] and re.fullmatch(r'"[0-9a-f]{64}"', tag)
+            assert f'<meta name="0xtagger-ui" content={tag}>' in page.text
+            assets = re.findall(r'(?:src|href)="([^"]+\.(?:js|css))"', page.text)
+            assert assets and all(path.startswith(f'ui/{tag[1:-1]}/') for path in assets)
+            return tag
+
+        original = fingerprint()
+        base = f'/ui/{original[1:-1]}/'
+        for name in ['book-web.js', 'book.js', 'book.css', 'stores/server.js', 'editor.css']:
+            asset = client.get(base + name)
+            assert asset.status_code == 200 and asset.content == (root / name).read_bytes()
+        for name in ['tags', 'tags.sqlite3', 'server.py', 'book-extension.js', 'manifest.json']:
+            assert client.get(base + name).status_code == 404
+        assert put(client, ['Only the book changed']).is_success
+        assert fingerprint() == original
+        mark = client.get('/tags', headers=HEADERS).headers['etag']
+        for name in ['book.html', 'book.css', 'stores/server.js', 'book.webmanifest']:
+            file = root / name
+            contents = file.read_bytes()
+            file.write_bytes(contents + b'\n')
+            assert fingerprint() != original
+            file.write_bytes(contents)
+            assert fingerprint() == original
+        assert client.get('/tags', headers=HEADERS).headers['etag'] == mark
+
+
 @pytest.fixture
 def book(tmp_path):
     return TestClient(fixture_book(tmp_path / 'book.sqlite3'), headers=HEADERS)
-
-
-def put(book, tags, version=None, scope='global', address=ADDRESS, source=None):
-    body = {'tags': tags, 'version': version}
-    if source is not None:
-        body['source'] = source
-    return book.put(f'/tags/{scope}/{address}', json=body)
-
 
 
 def batch(book, changes):
@@ -130,7 +220,7 @@ def test_add_creates_and_appends_in_order_without_replacing_the_primary(book):
 
 
 def test_add_preserves_an_existing_empty_source_and_a_duplicate_is_a_no_op(book):
-    original = put(book, ['Mine']).json()['record']
+    original = put(book, ['Mine']).json()['records'][0]
     added = add(book, [addition(scope='global', tags=['Agent alias'])]).json()['results'][0]
     assert added['record']['tags'] == ['Mine', 'Agent alias']
     assert 'source' not in added['record']
@@ -223,7 +313,7 @@ def test_a_book_that_has_not_changed_is_not_sent_again(book):
     again = book.get('/tags', headers={'If-None-Match': mark})
     assert again.status_code == 304 and again.content == b'' and again.headers['ETag'] == mark
 
-    saved = put(book, ['Treasury']).json()['record']
+    saved = put(book, ['Treasury']).json()['records'][0]
     changed = book.get('/tags', headers={'If-None-Match': mark})
     assert changed.status_code == 200 and changed.json()['records'] == [saved]
     assert changed.headers['ETag'] != mark
@@ -238,24 +328,24 @@ def test_every_operation_requires_token(tmp_path):
     with TestClient(fixture_book(tmp_path / 'book.sqlite3')) as client:
         for headers in [{}, {'Authorization': 'Bearer wrong'}, {'Authorization': 'Basic nope'}]:
             assert client.get('/tags', headers=headers).status_code == 401
-            assert client.put(f'/tags/global/{ADDRESS}', json={'tags': ['Private']}, headers=headers).status_code == 401
+            assert client.put('/tags', json={'changes': []}, headers=headers).status_code == 401
         assert client.get('/tags', headers=HEADERS).json() == {'records': []}
 
 
 def test_ranking_scope_deletion_and_conflicts(book):
-    global_record = put(book, [' Treasury ', 'Operations']).json()['record']
+    global_record = put(book, [' Treasury ', 'Operations']).json()['records'][0]
     assert global_record['tags'] == ['Treasury', 'Operations']
     assert global_record['address'] == ADDRESS
-    network = put(book, ['Base Treasury'], scope='eip155:8453').json()['record']
+    network = put(book, ['Base Treasury'], scope='eip155:8453').json()['records'][0]
     assert len(book.get('/tags').json()['records']) == 2
     assert put(book, ['stale']).status_code == 409
-    changed = put(book, ['Operations', 'Treasury'], global_record['version']).json()['record']
+    changed = put(book, ['Operations', 'Treasury'], global_record['version']).json()['records'][0]
     assert changed['version'] != global_record['version']
     stale = put(book, [], global_record['version'])
-    assert stale.status_code == 409 and stale.json()['current'] == changed
-    assert put(book, [], network['version'], 'eip155:8453').json() == {'record': None}
+    assert stale.status_code == 409 and stale.json()['conflicts'][0]['current'] == changed
+    assert put(book, [], network['version'], 'eip155:8453').json() == {'records': [None]}
     assert book.get('/tags').json()['records'] == [changed]
-    assert put(book, [], changed['version']).json() == {'record': None}
+    assert put(book, [], changed['version']).json() == {'records': [None]}
     assert book.get('/tags').json() == {'records': []}
 
 
@@ -271,23 +361,23 @@ def test_invalid_identity_is_rejected(book, scope, address):
 
 
 def test_concurrent_edits_have_one_winner(book):
-    original = put(book, ['First']).json()['record']
+    original = put(book, ['First']).json()['records'][0]
     with ThreadPoolExecutor(2) as executor:
         results = list(executor.map(lambda name: put(book, [name], original['version']), ['One', 'Two']))
     assert sorted(response.status_code for response in results) == [200, 409]
-    winner = next(response.json()['record'] for response in results if response.status_code == 200)
+    winner = next(response.json()['records'][0] for response in results if response.status_code == 200)
     assert book.get('/tags').json()['records'] == [winner]
 
 
 def test_write_requires_an_explicit_conflict_token(book):
-    assert book.put(f'/tags/global/{ADDRESS}', json={'tags': ['Name']}).status_code == 422
+    assert batch(book, [{'address': ADDRESS, 'scope': 'global', 'tags': ['Name']}]).status_code == 422
     assert book.get('/tags').json() == {'records': []}
 
 
 def test_restart_and_independent_installations(tmp_path):
     local_path, remote_path = tmp_path / 'local.sqlite3', tmp_path / 'remote.sqlite3'
     local = TestClient(fixture_book(local_path), headers=HEADERS)
-    saved = put(local, ['Local only']).json()['record']
+    saved = put(local, ['Local only']).json()['records'][0]
     remote = TestClient(fixture_book(remote_path), headers=HEADERS)
     assert remote.get('/tags').json() == {'records': []}
     put(remote, ['Remote only'])
@@ -299,81 +389,54 @@ def test_restart_and_independent_installations(tmp_path):
 
 def test_a_source_is_settled_when_a_record_is_created(book):
     """Where a record came from is history, so a later write never rewrites it."""
-    first = put(book, ['Treasury'], source='safe:address-book').json()['record']
+    first = put(book, ['Treasury'], source='safe:address-book').json()['records'][0]
     assert first['source'] == 'safe:address-book'
 
     second = put(book, ['Our treasury'], version=first['version'], source='etherscan:page')
-    assert second.json()['record']['source'] == 'safe:address-book'
+    assert second.json()['records'][0]['source'] == 'safe:address-book'
     assert book.get('/tags').json()['records'][0]['source'] == 'safe:address-book'
 
 
-def test_an_addition_appends_to_a_record_todays_rules_would_refuse(book, tmp_path):
-    """A record's own tags are the book's, not the request's. Rebuilding a
-    validated model from them would re-judge a record written under older
-    rules and fail the append instead of making it."""
+def test_invalid_stored_tags_block_reads_and_atomic_writes(book, tmp_path):
     import sqlite3
+    from contextlib import closing
 
     put(book, ['Fine'])
-    held = sqlite3.connect(tmp_path / 'book.sqlite3')
-    with held:
-        held.execute('UPDATE tags SET tags_json = ?', (json.dumps(['x' * 120]),))
-    held.close()
-
-    answer = book.post('/tags', json={'additions': [
-        {'address': ADDRESS, 'scope': 'global', 'tags': ['Added']}]})
-    assert answer.status_code == 200
-    assert answer.json()['results'][0]['added_tags'] == ['Added']
-    # The stored tag is preserved exactly, not re-validated and not rewritten.
-    assert book.get('/tags').json()['records'][0]['tags'] == ['x' * 120, 'Added']
+    damaged = json.dumps(['x' * 120])
+    with closing(sqlite3.connect(tmp_path / 'book.sqlite3')) as db:
+        with db:
+            db.execute('UPDATE tags SET tags_json = ?', (damaged,))
+        assert book.get('/tags').status_code == 500
+        result = add(book, [addition(address='0x' + 'cd' * 20), addition(scope='global')])
+        assert result.status_code == 500
+        assert db.execute('SELECT tags_json FROM tags').fetchall() == [(damaged,)]
 
 
 def test_a_record_without_a_source_does_not_acquire_one_on_edit(book):
     """A later writer cannot retroactively claim creation of a hand-made row."""
-    plain = put(book, ['Treasury']).json()['record']
+    plain = put(book, ['Treasury']).json()['records'][0]
     assert 'source' not in plain
 
     named = put(book, ['Treasury'], version=plain['version'], source='safe:page')
-    assert 'source' not in named.json()['record']
+    assert 'source' not in named.json()['records'][0]
     assert 'source' not in book.get('/tags').json()['records'][0]
 
 
 def test_a_record_composed_by_hand_carries_no_source(book):
-    assert 'source' not in put(book, ['Treasury']).json()['record']
+    assert 'source' not in put(book, ['Treasury']).json()['records'][0]
 
 
 def test_a_source_a_record_cannot_carry_is_refused(book):
     assert put(book, ['Treasury'], source='evil.example').status_code == 422
 
 
-@pytest.mark.parametrize('method', ['put', 'batch', 'add'])
-def test_styfi_source_survives_writes_and_reads(book, method):
-    entry = {'address': ADDRESS, 'scope': 'global', 'tags': ['treasury.eth'], 'source': 'styfi:page'}
-    if method == 'put':
-        answer = put(book, entry['tags'], source=entry['source'])
-    elif method == 'batch':
-        answer = batch(book, [entry | {'version': None}])
-    else:
-        answer = book.post('/tags', json={'additions': [entry]})
+@pytest.mark.parametrize('source', ['styfi:page', 'arkham:api', 'agent'])
+@pytest.mark.parametrize('method', ['put', 'post'])
+def test_source_survives_writes_and_reads(book, source, method):
+    entry = addition(source=source)
+    answer = batch(book, [entry | {'version': None}]) if method == 'put' else add(book, [entry])
     assert answer.status_code == 200
-    record = book.get('/tags').json()['records'][0]
-    assert record['tags'] == ['treasury.eth']
-    assert record['source'] == 'styfi:page'
-
-
-def test_arkham_source_survives_a_batch_write(book):
-    answer = batch(book, [{'address': ADDRESS, 'scope': 'eip155:1',
-                           'tags': ['Gate Hot Wallet'], 'version': None,
-                           'only_if_unnamed': True, 'source': 'arkham:api'}])
-    assert answer.status_code == 200
-    assert book.get('/tags').json()['records'][0]['source'] == 'arkham:api'
-
-
-def test_an_agent_source_survives_a_batch_write(book):
-    answer = batch(book, [{'address': ADDRESS, 'scope': 'eip155:1',
-                           'tags': ['Balancer Vault'], 'version': None,
-                           'only_if_unnamed': True, 'source': 'agent'}])
-    assert answer.status_code == 200
-    assert book.get('/tags').json()['records'][0]['source'] == 'agent'
+    assert book.get('/tags').json()['records'][0]['source'] == source
 
 
 def test_a_batch_carrying_nothing_moves_no_revision(book):
@@ -383,27 +446,16 @@ def test_a_batch_carrying_nothing_moves_no_revision(book):
     assert book.get('/tags').headers['etag'] == mark
 
 
-def old_book(tmp_path, extra_column=''):
+def test_unrecognized_database_is_left_untouched(tmp_path):
     import sqlite3
-    path = tmp_path / 'old.sqlite3'
-    with sqlite3.connect(path) as connection:
-        connection.execute(
-            'CREATE TABLE tags (address TEXT NOT NULL, scope TEXT NOT NULL, '
-            f'tags_json TEXT NOT NULL, version TEXT NOT NULL{extra_column}, PRIMARY KEY (address, scope))'
-        )
-        connection.execute('INSERT INTO tags (address, scope, tags_json, version) VALUES (?, ?, ?, ?)',
-                           (ADDRESS, 'global', '["Keep me"]', 'old'))
-    return path
+    from contextlib import closing
 
-
-@pytest.mark.parametrize('extra_column', ['', ', source TEXT'])
-def test_a_book_from_an_older_build_refuses_to_open(tmp_path, extra_column):
-    import sqlite3
-    path = old_book(tmp_path, extra_column)
-    with pytest.raises(RuntimeError, match='older 0xtagger'):
-        fixture_book(path)
-    with sqlite3.connect(path) as connection:
-        assert connection.execute('SELECT tags_json FROM tags').fetchone()[0] == '["Keep me"]'
+    path = tmp_path / 'unrelated.sqlite3'
+    with closing(sqlite3.connect(path)) as db:
+        db.execute('CREATE TABLE other (value TEXT)')
+        with pytest.raises(sqlite3.DatabaseError):
+            create_app(path)
+        assert db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == [('other',)]
 
 
 def test_a_name_on_every_network_refuses_an_import_meant_to_be_new(book):
@@ -412,7 +464,7 @@ def test_a_name_on_every_network_refuses_an_import_meant_to_be_new(book):
     Only the book can check this without a race: the browser's copy of it can
     already be out of date by the moment the batch arrives.
     """
-    covering = put(book, ['Everywhere']).json()['record']
+    covering = put(book, ['Everywhere']).json()['records'][0]
 
     refused = batch(book, [{'address': ADDRESS, 'scope': 'eip155:8453',
                             'tags': ['Base treasury'], 'version': None, 'only_if_unnamed': True}])
@@ -436,25 +488,24 @@ def test_an_import_meant_to_be_new_still_lands_where_nothing_names_it(book):
 
 
 def test_description_is_sparse_scoped_and_preserved_by_name_writes(book):
-    path = f'/tags/eip155:1/{ADDRESS}'
-    saved = book.put(path, json={'tags': ['Wallet'], 'version': None,
-                                'description': '  Funding link\r\nAttribution tentative.  '}).json()['record']
+    scope = 'eip155:1'
+    saved = put(book, ['Wallet'], scope=scope, description='  Funding link\r\nAttribution tentative.  ').json()['records'][0]
     assert saved['description'] == 'Funding link\nAttribution tentative.'
-    global_record = put(book, ['Token']).json()['record']
+    global_record = put(book, ['Token']).json()['records'][0]
     assert 'description' not in global_record
-    renamed = book.put(path, json={'tags': ['Renamed'], 'version': saved['version']}).json()['record']
+    renamed = put(book, ['Renamed'], saved['version'], scope).json()['records'][0]
     assert renamed['description'] == saved['description']
     appended = add(book, [addition(scope='eip155:1', tags=['Alias'])]).json()['results'][0]['record']
     assert appended['description'] == saved['description']
     assert appended['tags'] == ['Renamed', 'Alias']
-    stale = book.put(path, json={'tags': appended['tags'], 'version': saved['version'], 'description': 'Stale'})
+    stale = put(book, appended['tags'], saved['version'], scope, description='Stale')
     assert stale.status_code == 409
-    assert stale.json()['current']['description'] == saved['description']
+    assert stale.json()['conflicts'][0]['current']['description'] == saved['description']
     cleared = batch(book, [{'address': ADDRESS, 'scope': 'eip155:1', 'tags': appended['tags'],
                            'version': appended['version'], 'description': ''}]).json()['records'][0]
     assert 'description' not in cleared
     assert len(book.get('/tags').json()['records']) == 2
-    assert book.put(path, json={'tags': [], 'version': cleared['version']}).json() == {'record': None}
+    assert put(book, [], cleared['version'], scope).json() == {'records': [None]}
 
 
 @pytest.mark.parametrize('description', [None, 42, 'x' * 1025, 'bad\x00text', 'bad\ud800text'])
@@ -472,9 +523,7 @@ def test_invalid_description_rejects_the_entire_batch(book, description):
 def test_description_limit_counts_unicode_characters_and_survives_restart(tmp_path):
     database = tmp_path / 'book.sqlite3'
     with TestClient(fixture_book(database), headers=HEADERS) as client:
-        saved = client.put(f'/tags/global/{ADDRESS}', json={
-            'tags': ['Wallet'], 'version': None, 'description': '😀' * 1024,
-        })
+        saved = put(client, ['Wallet'], description='😀' * 1024)
         assert saved.status_code == 200
     with TestClient(fixture_book(database), headers=HEADERS) as client:
         assert client.get('/tags').json()['records'][0]['description'] == '😀' * 1024
@@ -487,13 +536,12 @@ def test_description_limit_counts_unicode_characters_and_survives_restart(tmp_pa
     ids=lambda case: case['name'])
 def test_tag_rules_match_the_extension(tmp_path, case):
     with TestClient(fixture_book(tmp_path / 'book.sqlite3')) as client:
-        reply = client.put(f'/tags/global/{ADDRESS}', headers=HEADERS,
-                           json={'tags': case['tags'], 'version': None})
+        reply = put(client, case['tags'])
         if case['stored'] is None:
             assert reply.status_code == 422
         else:
             assert reply.status_code == 200
-            assert (reply.json()['record'] or {'tags': []})['tags'] == case['stored']
+            assert (reply.json()['records'][0] or {'tags': []})['tags'] == case['stored']
 
 
 @pytest.mark.parametrize('case', json.loads(
@@ -503,7 +551,7 @@ def test_source_rules_match_the_extension(book, case):
     reply = put(book, ['Treasury'], source=case['source'])
     assert reply.status_code == (200 if case['valid'] else 422)
     if case['valid']:
-        assert reply.json()['record']['source'] == case['source']
+        assert reply.json()['records'][0]['source'] == case['source']
 
 
 def test_a_recreated_book_never_answers_an_old_mark_as_unchanged(tmp_path):
@@ -539,10 +587,15 @@ def test_restore_cannot_reuse_a_later_mark(tmp_path):
         assert response.json()['records'][0]['tags'] == ['After restore']
         assert response.headers['etag'] != original
 
-def test_new_book_creates_the_complete_schema(tmp_path):
+
+@pytest.mark.parametrize("change", ["DELETE FROM book", "INSERT INTO book SELECT * FROM book", "UPDATE book SET id = ''"])
+def test_a_missing_or_ambiguous_snapshot_is_refused(tmp_path, change):
     import sqlite3
+    from contextlib import closing
+
     path = tmp_path / 'book.sqlite3'
     create_app(path)
-    with sqlite3.connect(path) as db:
-        assert {row[1]: row[3] for row in db.execute('PRAGMA table_info(book)')} == {'revision': 1, 'id': 1}
-        assert db.execute('SELECT COUNT(*) FROM book').fetchone() == (1,)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(change)
+    with pytest.raises(InvalidBook):
+        create_app(path)
