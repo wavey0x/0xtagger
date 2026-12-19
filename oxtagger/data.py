@@ -83,6 +83,11 @@ def record(row: sqlite3.Row) -> dict:
     return item
 
 
+def data_directory():
+    directory = os.environ.get("OXTAGGER_DATA_DIR")
+    return Path(directory) if directory else Path.home() / ".local/share/0xtagger"
+
+
 def check_book(db):
     rows = db.execute("SELECT id FROM book LIMIT 2").fetchall()
     if len(rows) != 1 or not isinstance(rows[0][0], str) or not re.fullmatch("[0-9a-f]{32}", rows[0][0]):

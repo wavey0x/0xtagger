@@ -4,15 +4,13 @@ refusal to let an outage read as an answer."""
 import json
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
-import oxtagger_cli as cli
+from oxtagger import cli
 from fixture_book import ADDRESS, TOKEN, fixture_book, put
 
 OTHER = '0x' + 'cd' * 20
-ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture(autouse=True)
@@ -24,7 +22,7 @@ def elsewhere(tmp_path, monkeypatch):
 
 
 def configure(book_url='http://127.0.0.1:8712', token=TOKEN, mode=0o600):
-    path = cli.config_home() / 'private-link'
+    path = cli.private_link()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f'{book_url}#key={token}\n')
     path.chmod(mode)
@@ -67,12 +65,12 @@ def served():
 def test_unconnected_lookup_reports_local_setup_outside_the_checkout(tmp_path):
     """An agent uses the installed modules, without the checkout on its import path."""
     answer = subprocess.run(
-        [sys.executable, '-I', '-m', 'oxtagger_cli', 'lookup', '--find', 'Treasury', '--json'],
+        [sys.executable, '-I', '-m', 'oxtagger.cli', 'lookup', '--find', 'Treasury', '--json'],
         cwd=tmp_path, capture_output=True, text=True)
     assert answer.returncode == 1
     assert answer.stdout == ''
     assert 'No saved CLI connection' in answer.stderr
-    assert str(cli.config_home() / 'private-link') in answer.stderr
+    assert str(tmp_path / 'config/0xtagger/private-link') in answer.stderr
     assert '0xtagger connect' in answer.stderr
 
 
@@ -187,7 +185,7 @@ def test_a_url_override_cannot_redirect_an_interactive_key(book, monkeypatch):
 def test_writing_needs_a_token_and_refuses_one_others_can_read():
     with pytest.raises(cli.Unconfigured) as refused:
         cli.connection()
-    assert str(cli.config_home() / 'private-link') in str(refused.value)
+    assert str(cli.private_link()) in str(refused.value)
 
     path = configure(mode=0o644)
     with pytest.raises(cli.Unconfigured) as refused:
@@ -246,12 +244,12 @@ def test_multiple_lookups_keep_input_order_and_prefer_the_requested_scope(book, 
     assert [row['label'] for row in json.loads(capsys.readouterr().out)['results']] == ['Global', 'Ethereum']
 
 
-def test_only_serve_pays_for_the_web_framework():
+def test_only_serve_pays_for_the_web_framework(tmp_path):
     """A lookup is the frequent operation; it must not import a web framework."""
     answer = subprocess.run(
-        [sys.executable, '-c',
-         'import oxtagger_cli, sys; print(bool({"fastapi", "uvicorn"} & set(sys.modules)))'],
-        capture_output=True, text=True, cwd=ROOT, check=True)
+        [sys.executable, '-I', '-c',
+         'import oxtagger.cli, sys; print(bool({"fastapi", "uvicorn"} & set(sys.modules)))'],
+        capture_output=True, text=True, cwd=tmp_path, check=True)
     assert answer.stdout.strip() == 'False'
 
 
@@ -291,7 +289,7 @@ def test_lookup_sends_the_key_on_the_first_request(book, capsys):
 
 
 def test_lookup_requires_a_private_link_before_sending(book):
-    path = cli.config_home() / 'private-link'
+    path = cli.private_link()
     path.chmod(0o644)
     with pytest.raises(SystemExit, match='readable by others'):
         cli.lookup([ADDRESS])
@@ -468,7 +466,7 @@ def test_a_chain_name_keeps_precedence_when_a_global_one_is_added(book):
 
 
 def test_add_retries_only_the_items_not_at_capacity_and_returns_three(book, capsys):
-    from book_data import MAX_TAGS
+    from oxtagger.data import MAX_TAGS
     # One free slot is not enough for both new names. An existing candidate
     # must be reported as present, not as a capacity omission.
     put(book, [f'Name {i}' for i in range(MAX_TAGS - 1)], scope='eip155:1')
@@ -523,10 +521,10 @@ def test_a_lost_reply_does_not_claim_nothing_was_saved(book, monkeypatch, capsys
 
 
 def test_add_stops_before_the_request_without_a_token(book, capsys):
-    (cli.config_home() / 'private-link').unlink()
+    cli.private_link().unlink()
     with pytest.raises(SystemExit) as refused:
         cli.add(['--chain', '1', f'{ADDRESS}=Balancer Vault'])
-    assert str(cli.config_home() / 'private-link') in str(refused.value)
+    assert str(cli.private_link()) in str(refused.value)
     assert writes(book) == 0
 
 
@@ -666,7 +664,7 @@ def test_an_unconfirmed_rename_is_not_reported_or_retried(book, monkeypatch, cap
 
 
 def test_rename_needs_a_token_and_a_version_before_writing(book, monkeypatch):
-    (cli.config_home() / 'private-link').unlink()
+    cli.private_link().unlink()
     with pytest.raises(SystemExit, match='No saved CLI connection'):
         cli.rename(['--global', f'{ADDRESS}=New'])
     assert book.sent == []

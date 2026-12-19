@@ -29,8 +29,8 @@ jobs:
       - run: npx playwright install-deps chromium
       - run: npm run browser:install
       - run: uv run pytest -q
-      - name: Check the oldest supported Python install
-        run: uv run --isolated --locked --python 3.10 pytest -q tests/test_setup.py tests/test_server.py
+      - name: Test the installed package on the oldest supported Python
+        run: uv run --isolated --no-editable --locked --python 3.10 pytest -q
       - run: npm test
       - name: Connect to a packaged server and keep a tag across container replacement
         shell: bash
@@ -41,7 +41,7 @@ jobs:
           trap 'docker compose down --volumes' EXIT
           docker compose up -d --build --wait
           docker compose exec -T book python - <<'PY'
-          from server import WEB_ASSETS, WEB_ROOT
+          from oxtagger.server import WEB_ASSETS, WEB_ROOT
           for asset in WEB_ASSETS:
               assert (WEB_ROOT / asset).is_file(), asset
           PY

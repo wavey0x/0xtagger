@@ -31,8 +31,6 @@ The installed app checks the public shell with a credential-free `HEAD` request 
 
 ## Packaging
 
-If you use an editable CLI install, run `uv tool install --force --editable .` after changing the list of Python modules in `pyproject.toml`. Check `0xtagger --help` from outside the checkout. The project virtual environment and the installed tool have separate import paths.
-
 `uv build` creates the source distribution and Python wheel under `dist/`. The wheel includes the web book. The Compose build installs the locked runtime dependencies and a non-editable copy of the package in a separate build stage.
 
 For an extension-only archive from a committed tree, run the following from the repository root.

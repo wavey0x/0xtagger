@@ -6,10 +6,10 @@ from urllib.parse import urljoin
 from fastapi.testclient import TestClient
 import pytest
 
-from book_data import InvalidBook
-from book_keys import main as keys
+from oxtagger.data import InvalidBook
+from oxtagger.keys import main as keys
 from fixture_book import ADDRESS, READER, TOKEN, fixture_book, put
-from server import SESSION_SECONDS, create_app
+from oxtagger.server import SESSION_SECONDS, create_app
 
 HEADERS = {'Authorization': f'Bearer {TOKEN}'}
 
@@ -60,7 +60,7 @@ def test_remembered_book_requires_both_parts_and_keeps_the_key_role(tmp_path):
 
 
 def test_remembered_book_obeys_expiry_and_key_revocation(tmp_path, monkeypatch):
-    import server
+    from oxtagger import server
     client = TestClient(fixture_book(tmp_path / 'tags.sqlite3'), base_url='https://book.example')
     old = remember(client)
     keys(['--data-dir', str(tmp_path), 'revoke', 'writer'])
@@ -108,7 +108,7 @@ def test_live_key_lifecycle_and_write_roles(tmp_path, capsys):
 
 
 def test_hosted_ui_ships_its_assets_but_no_private_or_extension_files(tmp_path):
-    from server import WEB_ASSETS
+    from oxtagger.server import WEB_ASSETS
     with TestClient(fixture_book(tmp_path / 'tags.sqlite3'), headers=HEADERS) as client:
         page = client.get('/')
         assert page.status_code == 200 and 'book-web.js' in page.text and TOKEN not in page.text
@@ -143,7 +143,7 @@ def test_installed_app_stays_on_its_book_without_carrying_credentials(tmp_path):
 
 
 def test_app_update_check_tracks_public_files_independently_of_the_book(tmp_path, monkeypatch):
-    import server
+    from oxtagger import server
     root = tmp_path / 'ui'
     for name in server.WEB_ASSETS | {'book.html'}:
         copy = root / name

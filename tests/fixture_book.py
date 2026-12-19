@@ -2,8 +2,8 @@
 from contextlib import closing
 import sqlite3
 
-from book_keys import digest
-from server import create_app
+from oxtagger.keys import digest
+from oxtagger.server import create_app
 
 TOKEN = 'test-only_writer'.ljust(43, 'A')
 READER = 'test-only_reader'.ljust(43, 'A')

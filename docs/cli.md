@@ -4,39 +4,35 @@ The CLI uses a server book. For tags saved in the browser, [start a server](../I
 
 ## Connect once
 
-Install with [uv](https://docs.astral.sh/uv/getting-started/installation/) from the project folder on your computer.
+Install the CLI from the project folder with [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```sh
 uv tool install .
 ```
 
-If the command is missing from your PATH, run `uv tool update-shell` and reopen the terminal. From the project folder, `uv run 0xtagger` also works without a global install.
-
-Readers can search and download the whole book. Use `--role writer` for a client that should make changes.
-
-### Same laptop
-
-```sh
-uv run 0xtagger keys create cli --role reader --link | 0xtagger connect
-```
-
-### Private server
-
-Create a link on the host. For a uv host, replace `docker compose exec book` with `uv run`.
-
-```sh
-docker compose exec book 0xtagger keys create cli --role reader --link
-```
-
-For private HTTPS, add your book URL after `--link`. Otherwise keep the [SSH tunnel](../INSTALL.md#private-vps) open on port 8712.
-
-On your computer, run the command below and paste the link at the hidden prompt.
+Get a private link from the book owner or [create one](#create-a-cli-link) on your server. Run this command and paste the link at the hidden prompt.
 
 ```sh
 0xtagger connect
 ```
 
-The CLI verifies the link before saving it and reports the record count. To change connections, use `0xtagger connect --replace` and revoke the old key after checking the new one.
+The CLI checks the link before saving it and shows the record count. If the server is offline, start it or reopen the [SSH tunnel](../INSTALL.md#private-vps), then retry `0xtagger connect` with the same link.
+
+To switch books or replace a key, use `0xtagger connect --replace`. Revoke an old key once its replacement works.
+
+If your shell can’t find `0xtagger`, run `uv tool update-shell` and reopen the terminal.
+
+### Create a CLI link
+
+On the computer hosting the book, run one command from the project folder. Use a unique client name in place of `cli` if that name is taken.
+
+| Server setup | Command |
+| --- | --- |
+| This laptop with the CLI installed | `0xtagger keys create cli --role reader --link` |
+| Another host with uv | `uv run 0xtagger keys create cli --role reader --link` |
+| Docker Compose | `docker compose exec book 0xtagger keys create cli --role reader --link` |
+
+Readers can search and download the book. Use `--role writer` to allow edits. For [private HTTPS](server.md#private-https), put your book URL after `--link`.
 
 ## Agent access
 

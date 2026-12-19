@@ -5,11 +5,7 @@
 !README.md
 !pyproject.toml
 !uv.lock
-!book_keys.py
-!book_data.py
-!book_backup.py
-!oxtagger_cli.py
-!server.py
+!oxtagger/*.py
 !extension/*.js
 !extension/*.css
 !extension/book.html

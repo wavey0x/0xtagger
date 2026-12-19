@@ -3,14 +3,13 @@
 import argparse
 from contextlib import closing
 from hashlib import sha256
-import os
 from pathlib import Path
 import re
 import secrets
 import sqlite3
 from urllib.parse import urlsplit
 
-from book_data import initialize
+from .data import data_directory, initialize
 
 DEFAULT_PORT = 8712
 LOCAL_URL = f"http://127.0.0.1:{DEFAULT_PORT}"
@@ -43,13 +42,8 @@ def validated_book_url(raw: str) -> str:
 def parse_link(line: str) -> tuple[str, str]:
     url, _, key = line.strip().partition("#key=")
     if len(line) > 8192 or not KEY.fullmatch(key) or url != url.strip():
-        raise Unconfigured("Paste one complete private link from '0xtagger keys create cli --role reader --link'.")
+        raise Unconfigured("Paste the complete private link for this CLI, including the URL and #key=…")
     return validated_book_url(url), key
-
-
-def data_directory():
-    directory = os.environ.get("OXTAGGER_DATA_DIR")
-    return Path(directory) if directory else Path.home() / ".local/share/0xtagger"
 
 
 def digest(key):

@@ -13,9 +13,9 @@ import sys
 from time import time
 from typing import Annotated
 
-from book_data import (ADDRESS, MAX_CHANGES, MAX_TAGS, SCOPE, SOURCE, InvalidBook,
-                       clean_description, clean_tag, distinct, initialize, record)
-from book_keys import DEFAULT_PORT, KEY, LOCAL_URL, LOOPBACK, data_directory, digest
+from .data import (ADDRESS, MAX_CHANGES, MAX_TAGS, SCOPE, SOURCE, InvalidBook,
+                   clean_description, clean_tag, data_directory, distinct, initialize, record)
+from .keys import DEFAULT_PORT, KEY, LOCAL_URL, LOOPBACK, digest
 import oxtagger_ui
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response

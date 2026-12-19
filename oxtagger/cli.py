@@ -12,8 +12,8 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from book_data import ADDRESS, CHAIN, MAX_CHANGES, MAX_TAGS, InvalidBook, clean_description, clean_tag, readable
-from book_keys import KEY, LOOPBACK, Unconfigured, main as manage_keys, parse_link, validated_book_url
+from .data import ADDRESS, CHAIN, MAX_CHANGES, MAX_TAGS, InvalidBook, clean_description, clean_tag, readable
+from .keys import KEY, LOOPBACK, Unconfigured, main as manage_keys, parse_link, validated_book_url
 
 PROG = "0xtagger"
 TIMEOUT = 10
@@ -64,9 +64,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 # Where the book is, and what may write to it
 # ---------------------------------------------------------------------------
 
-def config_home() -> Path:
+def private_link() -> Path:
     base = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-    return Path(base) / "0xtagger"
+    return Path(base) / "0xtagger" / "private-link"
 
 
 def connection() -> tuple[str, str]:
@@ -74,7 +74,7 @@ def connection() -> tuple[str, str]:
     url = os.environ.get("OXTAGGER_BOOK_URL")
     if bool(url) != bool(directory):
         raise Unconfigured("Set OXTAGGER_BOOK_URL together with a service credential in CREDENTIALS_DIRECTORY.")
-    path = Path(directory) / "0xtagger-key" if directory else config_home() / "private-link"
+    path = Path(directory) / "0xtagger-key" if directory else private_link()
     try:
         with path.open(encoding="utf-8") as source:
             # systemd can grant read access via an ACL reflected in the group mask.
@@ -167,12 +167,11 @@ def read_link() -> tuple[str, str]:
 
 
 def save_connection(url: str, key: str, replace: bool) -> None:
-    root = config_home()
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = root / "private-link"
+    path = private_link()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # A reader sees the complete old or new link, even during a switch.
-    with tempfile.TemporaryDirectory(dir=root) as stage:
-        link = Path(stage) / "private-link"
+    with tempfile.TemporaryDirectory(dir=path.parent) as stage:
+        link = Path(stage) / path.name
         link.write_text(f"{url}#key={key}\n", encoding="utf-8")
         link.chmod(0o600)
         if replace:
@@ -193,7 +192,7 @@ def connect(argv: list[str]) -> int:
     if os.environ.get("OXTAGGER_BOOK_URL") or os.environ.get("CREDENTIALS_DIRECTORY"):
         parser.error("Unset OXTAGGER_BOOK_URL and CREDENTIALS_DIRECTORY before configuring an interactive client.")
     try:
-        if not args.replace and (config_home() / "private-link").exists():
+        if not args.replace and private_link().exists():
             parser.error("Already configured. Use '0xtagger connect --replace' to switch.")
         url, token = read_link()
         records = records_of(url, token)
@@ -204,7 +203,7 @@ def connect(argv: list[str]) -> int:
         print(f"{PROG}: {reason}. Check the server and key. Nothing saved.", file=sys.stderr)
         return 2
     except OSError as error:
-        parser.error(f"Could not save the connection in {config_home()}: {error.strerror}")
+        parser.error(f"Could not save the connection at {private_link()}: {error.strerror}")
     count = sum(map(len, records.values()))
     print(f"Connected to {url} · {count} record{'' if count == 1 else 's'}")
     return 0
@@ -672,10 +671,10 @@ def main() -> int:
         if name in commands:
             return commands[name](rest)
         if name in {"backup", "restore"}:
-            from book_backup import main as snapshot
+            from .backup import main as snapshot
             return snapshot(name, rest)
         if name == "serve":
-            from server import main as run_server
+            from .server import main as run_server
             run_server(rest)
             return 0
     except (InvalidBook, sqlite3.Error, OSError) as error:

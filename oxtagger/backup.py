@@ -9,8 +9,7 @@ import sqlite3
 import sys
 import tempfile
 
-from book_data import check_book, record
-from book_keys import data_directory
+from .data import check_book, data_directory, record
 
 
 def read_only(path):

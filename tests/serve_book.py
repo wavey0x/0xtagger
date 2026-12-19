@@ -2,10 +2,8 @@
 import argparse
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from fixture_book import fixture_book
 import uvicorn
 

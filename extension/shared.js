@@ -55,7 +55,7 @@ export function normalizeAPI(value) {
   return url.origin + url.pathname.replace(/\/+$/, '');
 }
 
-// book_keys.issue encodes 32 bytes as unpadded base64url.
+// The server encodes 32 bytes as unpadded base64url.
 export const KEY_LENGTH = 43;
 export const validKey = key => typeof key === 'string' && key.length === KEY_LENGTH && /^[A-Za-z0-9_-]+$/.test(key);
 

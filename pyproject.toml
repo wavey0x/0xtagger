@@ -10,7 +10,7 @@ requires-python = ">=3.10"
 dependencies = ["fastapi>=0.115,<1", "pydantic>=2,<3", "uvicorn>=0.30,<1"]
 
 [project.scripts]
-0xtagger = "oxtagger_cli:main"
+0xtagger = "oxtagger.cli:main"
 
 [project.urls]
 Source = "https://github.com/wavey0x/0xtagger"
@@ -27,8 +27,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-py-modules = ["server", "oxtagger_cli", "book_keys", "book_backup", "book_data"]
-packages = ["oxtagger_ui"]
+packages = ["oxtagger", "oxtagger_ui"]
 include-package-data = false
 
 [tool.setuptools.package-dir]

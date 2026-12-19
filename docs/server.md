@@ -115,7 +115,7 @@ Use `docker compose run --rm -T book keys revoke NAME` if needed before startup.
 
 1. Back up the book. For a Git checkout, run `git pull --ff-only`. For a ZIP installation, replace the application files in the same folder.
 2. Restart the laptop command, or run `docker compose up --build -d --wait` on the host. Reload any unpacked extensions and refresh browser tabs. Installed [Home Screen apps update automatically](mobile.md#automatic-updates) at the same URL.
-3. If you installed the CLI with `uv tool install .`, run `uv tool install --reinstall .` from the updated project folder. Check the active book and a known label.
+3. For an installed CLI, run `uv tool install --reinstall .` in the updated project folder. If the CLI reports no saved connection, [connect once](cli.md#connect-once). Check a known label.
 
 This project is in development. Keep the server and extension on the same revision. Save a JSON export before changing versions in case you need to import records into a fresh book.
 
