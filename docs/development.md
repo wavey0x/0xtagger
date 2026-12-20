@@ -4,11 +4,12 @@ The extension runs directly from `extension/`. Node and the test browser are dev
 
 ## Checks
 
+Use `--dev` for the Python test suite. Running the server with `uv run 0xtagger serve` skips test dependencies.
+
 ```sh
-uv sync --locked
+uv run --locked --dev pytest -q
 npm ci
 npm run browser:install
-uv run pytest -q
 npm test
 npm run test:browser
 ```

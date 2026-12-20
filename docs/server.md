@@ -1,15 +1,16 @@
 # Running a private server
 
-[Start on a laptop](../INSTALL.md#laptop-server) or [run Compose on a private VPS](../INSTALL.md#private-vps). Both serve the web book and API on the host's loopback port 8712. Leave the cloud firewall closed on that port. For other devices use an SSH tunnel or [private HTTPS](#private-https).
+[Start the server with uv](../INSTALL.md#private-server) on a laptop or [private VPS](../INSTALL.md#private-vps). The web book and API listen on `127.0.0.1:8712`. Keep that port private. For other devices use an SSH tunnel or [private HTTPS](#private-https).
 
 ## Where the book lives
 
 | Installation | Storage | Server commands |
 | --- | --- | --- |
 | uv | `~/.local/share/0xtagger/tags.sqlite3` | `uv run 0xtagger …` |
-| Docker Compose | Named volume `0xtagger_book`, mounted at `/data` | `docker compose exec book 0xtagger …` |
+| [Python without uv](#python-without-uv) | `~/.local/share/0xtagger/tags.sqlite3` | `.venv/bin/0xtagger …` |
+| [Docker Compose](../INSTALL.md#docker-compose) | Named volume `0xtagger_book`, mounted at `/data` | `docker compose exec book 0xtagger …` |
 
-Run commands in the project folder on the host. Each installation has its own database. With uv, `OXTAGGER_DATA_DIR` sets the default for `serve`, `keys`, `backup` and `restore`. Keep data outside the checkout.
+Run commands in the project folder on the host. With uv or plain Python, the same OS user opens the same book by default. `OXTAGGER_DATA_DIR` sets the default for `serve`, `keys`, `backup` and `restore`. Keep data outside the checkout.
 
 Compose restarts the service with Docker unless you stop it. Use `docker compose stop` and `docker compose start` to pause and resume. [Removing containers](https://docs.docker.com/reference/cli/docker/compose/down/) with `docker compose down` preserves the named volume. **Adding `--volumes` deletes the book.** Keep the same Compose project name across updates.
 
@@ -23,7 +24,13 @@ python3 -m venv .venv
 .venv/bin/0xtagger serve
 ```
 
-Use `.venv/bin/0xtagger` in place of `uv run 0xtagger` below. On Windows use `py` and the executables in `.venv\Scripts`. Reinstall the package after updating the source.
+To [connect the extension](../INSTALL.md#connect-the-extension), open a second terminal in the project folder and create a private link.
+
+```sh
+.venv/bin/0xtagger keys create laptop --role writer --link
+```
+
+Use `.venv/bin/0xtagger` in place of `uv run 0xtagger` throughout the guides. On Windows use `py` and the executables in `.venv\Scripts`.
 
 ## Private HTTPS
 
@@ -34,7 +41,7 @@ For example, to serve `https://book.example/0xtagger/`, forward requests under `
 Use the final HTTPS URL, including any path prefix, when creating a connection link. Replace the example address with yours.
 
 ```sh
-docker compose exec book 0xtagger keys create desktop --role writer --link https://book.example/0xtagger/
+uv run 0xtagger keys create desktop --role writer --link https://book.example/0xtagger/
 ```
 
 The extension and CLI refuse redirects and allow plain HTTP only on loopback. Each client still needs a book key.
@@ -75,7 +82,7 @@ If port 8712 is busy on your laptop, use `serve --port 8713` for a local server 
 
 **Export** in the book is the simplest way to save just the records. For a complete server snapshot, use `backup` while the server is running. This includes private notes and key verifiers. Store the file securely off the host.
 
-**Laptop**
+**uv on a laptop or VPS**
 
 ```sh
 uv run 0xtagger backup ~/0xtagger-backup.sqlite3
@@ -93,7 +100,7 @@ Choose a new filename each time. The shell options restrict access and prevent c
 
 Restore a trusted snapshot into a **fresh data directory or volume before the first start**. Restore checks the SQLite file and refuses to replace an existing book. The snapshot restores the key permissions it held at backup time, including keys revoked since then. Review and revoke old keys before starting the server.
 
-On a laptop, use a fresh directory and keep it selected when you start the restored book.
+With uv, use a fresh directory and keep it selected when you start the restored book.
 
 ```sh
 export OXTAGGER_DATA_DIR="$HOME/.local/share/0xtagger-restored"
@@ -113,9 +120,10 @@ Use `docker compose run --rm -T book keys revoke NAME` if needed before startup.
 
 ## Updates
 
-1. Back up the book. For a Git checkout, run `git pull --ff-only`. For a ZIP installation, replace the application files in the same folder.
-2. Restart the laptop command, or run `docker compose up --build -d --wait` on the host. Reload any unpacked extensions and refresh browser tabs. Installed [Home Screen apps update automatically](mobile.md#automatic-updates) at the same URL.
-3. For an installed CLI, run `uv tool install --reinstall .` in the updated project folder. If the CLI reports no saved connection, [connect once](cli.md#connect-once). Check a known label.
+1. Back up the book. Run `git pull --ff-only` in each checkout.
+2. Restart with `uv run 0xtagger serve`. For plain Python, repeat the [pip install and serve commands](#python-without-uv). For Compose, run `docker compose up --build -d --wait`.
+3. Reload any unpacked extensions and refresh browser tabs. Installed [Home Screen apps update automatically](mobile.md#automatic-updates) at the same URL.
+4. For an installed CLI, run `uv tool install --reinstall .` in the updated project folder. If the CLI reports no saved connection, [connect once](cli.md#connect-once). Check a known label.
 
 This project is in development. Keep the server and extension on the same revision. Save a JSON export before changing versions in case you need to import records into a fresh book.
 

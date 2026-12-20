@@ -20,6 +20,7 @@ Issues = "https://github.com/wavey0x/0xtagger/issues"
 dev = ["httpx2>=2,<3", "pytest>=8,<10"]
 
 [tool.uv]
+default-groups = []
 exclude-newer = "7 days"
 
 [build-system]

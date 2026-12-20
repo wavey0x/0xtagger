@@ -15,6 +15,7 @@ exclude-newer-span = "P7D"
 name = "0xtagger"
 version = "1"
 source = { editable = "." }
+default-groups = []
 dependencies = [
     { name = "fastapi" },
     { name = "pydantic" },

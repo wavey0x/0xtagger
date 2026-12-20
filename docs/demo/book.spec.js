@@ -60,6 +60,32 @@ test.describe('hosted book', () => {
   test('capture the address book on a phone', async ({ page }) => captureBook(page, true));
 });
 
+// Pair the popup search with the selected wallet in the full book.
+async function capturePreview(popup, results) {
+  const [book] = await Promise.all([popup.context().waitForEvent('page'), popup.locator('#open-book').click()]);
+  await book.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await book.getByRole('button', { name: /Edit tags for Operations Safe/ }).click();
+  const editor = book.getByRole('dialog');
+  await editor.getByRole('textbox', { name: /Description/ }).fill('Monthly payments to core contributors.');
+  await book.mouse.move(0, 0);
+
+  const preview = await popup.context().newPage();
+  for (const [width, suffix] of [[848, ''], [380, '-narrow']]) {
+    await book.setViewportSize({ width, height: 700 });
+    const detail = await editor.screenshot({ animations: 'disabled' });
+    await preview.setViewportSize({ width, height: 700 });
+    await preview.setContent(`<main class="page preview">
+      <img class="card" src="data:image/png;base64,${results.toString('base64')}">
+      <img class="card" src="data:image/png;base64,${detail.toString('base64')}">
+    </main>`);
+    await preview.addStyleTag({ path: 'docs/demo/frame.css' });
+    await preview.locator('main').screenshot({ path: `docs/images/search-and-edit${suffix}.png` });
+  }
+  await preview.close();
+  await book.close();
+  await popup.bringToFront();
+}
+
 test('capture lookup, editing and appearance in a disposable extension profile', async () => {
   await mkdir('docs/images', { recursive: true });
   const extension = resolve('extension');
@@ -79,13 +105,14 @@ test('capture lookup, editing and appearance in a disposable extension profile',
     }, wallets);
     const capture = async name => {
       await popup.mouse.move(1, 1);
-      await popup.locator('body').screenshot({ path: `docs/images/popup-${name}.png`, animations: 'disabled' });
+      return popup.locator('body').screenshot({ path: `docs/images/popup-${name}.png`, animations: 'disabled' });
     };
     await popup.emulateMedia({ colorScheme: 'light' });
     const search = popup.locator('#lookup');
     await search.fill('operations');
     await expect(popup.locator('.lookup-row')).toHaveCount(3);
-    await capture('search');
+    const results = await capture('search');
+    await capturePreview(popup, results);
     await search.press('Enter');
     await search.press('Enter');
     await popup.getByRole('textbox', { name: 'Tag 1', exact: true }).waitFor();

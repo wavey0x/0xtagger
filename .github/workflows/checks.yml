@@ -24,13 +24,12 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
-      - run: uv sync --locked
+      - run: uv run --locked --dev pytest -q
+      - name: Test the installed package on the oldest supported Python
+        run: uv run --isolated --no-editable --locked --dev --python 3.10 pytest -q
       - run: npm ci
       - run: npx playwright install-deps chromium
       - run: npm run browser:install
-      - run: uv run pytest -q
-      - name: Test the installed package on the oldest supported Python
-        run: uv run --isolated --no-editable --locked --python 3.10 pytest -q
       - run: npm test
       - name: Connect to a packaged server and keep a tag across container replacement
         shell: bash

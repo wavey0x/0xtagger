@@ -1,30 +1,39 @@
 <h1 align="center">0xtagger</h1>
 <p align="center">Your own address labels on Etherscan, Safe and other Ethereum sites.</p>
-<p align="center"><a href="https://github.com/wavey0x/0xtagger/archive/refs/heads/main.zip">Download ZIP</a> · <a href="INSTALL.md">Setup</a> · <a href="docs/guide.md">User guide</a> · <a href="LICENSE">MIT</a></p>
+<p align="center"><a href="INSTALL.md">Setup</a> · <a href="docs/guide.md">User guide</a> · <a href="docs/development.md">Development</a> · <a href="LICENSE">MIT</a></p>
 
 ![On Etherscan, saving “Swap bot” once labels the same address in three outgoing transfers and one incoming transfer.](docs/images/demo.gif)
 
 ## Get started
 
-1. [Download the ZIP](https://github.com/wavey0x/0xtagger/archive/refs/heads/main.zip) and extract it somewhere permanent, or clone this repository.
-2. Open `chrome://extensions` or `brave://extensions`. Turn on **Developer mode** → **Load unpacked** → choose the **`extension`** folder.
-3. Pin 0xtagger. Open it on a site you trust, turn on the site switch and click the purple tag beside an address.
+```sh
+git clone https://github.com/wavey0x/0xtagger.git
+cd 0xtagger
+```
 
-**My tags** lives in this browser profile. No account, build or server required. Enabled sites can read the tags you show on their pages.
+1. Open `chrome://extensions` or `brave://extensions` and turn on **Developer mode**.
+2. Click **Load unpacked** and select the `extension` folder. Keep the clone in place.
+3. Pin 0xtagger and enable it on a site you trust. Click a purple tag beside an address, type a name and press Enter.
 
-Search by name or address, keep different names per network and import existing labels from Safe. **Open book** lets you edit descriptions, review imports and export your records.
+Your browser stores **My tags** locally. No account, build or server required. Enabled sites can read the tags you show on their pages.
 
-[Popup](docs/images/popup-search.png) · [Editor](docs/images/editor.png) · [Address book](docs/images/address-book-light.png) · [Dark mode](docs/images/address-book-dark.png) · [Mobile](docs/mobile.md) · [Appearance](docs/images/popup-appearance.png)
+## Your address book
+
+Search by name, alias or address in the popup. Choose **Open book** to add notes, set names by network, [import labels from Safe](docs/guide.md#import-and-export) or export your records.
+
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/images/search-and-edit-narrow.png">
+  <img src="docs/images/search-and-edit.png" alt="Searching for “operations” finds Operations Safe. Its Ethereum entry shows two aliases, Payroll and Contributors, and a note about monthly payments.">
+</picture>
 
 ## Optional private server
 
-Share a book across your own devices, use the web app or give a CLI client its own key.
+Share a book across devices, [use it on your phone](docs/mobile.md) or [connect the CLI](docs/cli.md). The server stores your book in SQLite and runs without Docker.
 
-| Where | Start from the project folder |
-| --- | --- |
-| [Laptop with uv](INSTALL.md#laptop-server) | `uv run 0xtagger serve` |
-| [Private VPS with Docker Compose](INSTALL.md#private-vps) | `docker compose up -d --build --wait` |
+On your laptop or [private VPS](INSTALL.md#private-vps), start the server from the project folder with [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
-Both listen on the host's loopback interface. [Connect with a private link](INSTALL.md#connect-the-extension) and choose whether to copy your browser book.
+```sh
+uv run 0xtagger serve
+```
 
-[Web and phone](docs/server.md#phones-and-the-web-book) · [CLI and agents](docs/cli.md) · [Backups](docs/server.md#backups) · [Development](docs/development.md)
+The server listens on `127.0.0.1:8712`. [Create a private link](INSTALL.md#private-server) to connect the extension or [open the web book](docs/server.md#phones-and-the-web-book).
