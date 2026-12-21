@@ -50,8 +50,7 @@ export function createRecords({ indexedDB: factory = globalThis.indexedDB, keyRa
 
   async function begin(mode = 'readwrite') {
     const database = await open();
-    const transaction = database.transaction([RECORDS, META], mode);
-    return [transaction.objectStore(RECORDS), transaction.objectStore(META), transaction];
+    return database.transaction([RECORDS, META], mode);
   }
   async function standing(meta) {
     const held = await wrap(meta.get(REVISION));
@@ -70,15 +69,35 @@ export function createRecords({ indexedDB: factory = globalThis.indexedDB, keyRa
     return saved;
   }
 
+  async function commit(transaction, id, wanted, replace = false) {
+    const records = transaction.objectStore(RECORDS);
+    const meta = transaction.objectStore(META);
+    let saved;
+    try {
+      if (replace) records.delete(book(id));
+      saved = wanted.map(record => store(records, id, record));
+    } catch (error) {
+      // Synchronous errors (e.g. structured cloning) don't abort queued puts.
+      transaction.abort();
+      throw error;
+    }
+    const revision = replace || wanted.length ? await bumped(meta) : await standing(meta);
+    await settled(transaction);
+    return { records: saved, revision };
+  }
+
   return {
     async load(id) {
-      const [records, meta] = await begin('readonly');
-      const [held, revision] = await Promise.all([wrap(records.getAll(book(id))), standing(meta)]);
+      const transaction = await begin('readonly');
+      const [held, revision] = await Promise.all([
+        wrap(transaction.objectStore(RECORDS).getAll(book(id))), standing(transaction.objectStore(META)),
+      ]);
       return { records: validateSnapshot({ records: held }), revision };
     },
     // Check every network in the same transaction before moving any names.
     async save(id, changes) {
-      const [records, meta, transaction] = await begin();
+      const transaction = await begin();
+      const records = transaction.objectStore(RECORDS);
       const held = await Promise.all(changes.map(({ scope, address }) => wrap(records.get([id, scope, address]))));
       const wanted = changes.map(({ address, scope, tags, version, source, description }, index) => {
         const existing = held[index] ? validateRecord(held[index]) : null;
@@ -86,31 +105,12 @@ export function createRecords({ indexedDB: factory = globalThis.indexedDB, keyRa
         return { address, scope, tags, source: existing ? existing.source : source,
           description: description ?? existing?.description };
       });
-      const saved = wanted.map(record => store(records, id, record));
-      const revision = await bumped(meta);
-      await settled(transaction);
-      return { records: saved, revision };
+      return commit(transaction, id, wanted);
     },
-    // Many at once: a file carried in, a book copied, or the handful of records
-    // a sync found changed. One transaction, so a book is never half written.
-    // A record that arrives with a version keeps it — that is a server's answer
-    // being mirrored; one without gets ours. Either way it brings its own
-    // source, because a batch is records arriving rather than records changing.
+    // Copies and imports bring their own sources. Server snapshots also
+    // carry their versions, so the next edit can use them for conflict checks.
     async write(id, wanted, { replace = false } = {}) {
-      const [records, meta, transaction] = await begin();
-      let saved;
-      try {
-        // A failed rebuild must leave the old cache intact for the next retry.
-        if (replace) records.delete(book(id));
-        saved = wanted.map(record => store(records, id, record));
-      } catch (error) {
-        // Synchronous errors (e.g. structured cloning) don't abort queued puts.
-        transaction.abort();
-        throw error;
-      }
-      const revision = replace || wanted.length ? await bumped(meta) : await standing(meta);
-      await settled(transaction);
-      return { records: saved, revision };
+      return commit(await begin(), id, wanted, replace);
     },
   };
 }

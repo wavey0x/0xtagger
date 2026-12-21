@@ -179,13 +179,15 @@ test('a failed rebuild cannot leave an empty cache certified by the previous ETa
   assert.deepEqual(restarted.state().records, [kept]);
 });
 
-test('a batch that cannot be stored leaves neither partial records nor a new revision', async () => {
-  const local = createRecords({ indexedDB: new IDBFactory(), keyRange: FakeKeyRange });
-  const first = { address, scope: 'global', tags: ['First'] };
-  // IndexedDB rejects an uncloneable value synchronously, after the first put was queued.
-  await assert.rejects(local.write('book', [first, { ...first, address: other, tags: [() => {}] }]));
-  assert.deepEqual(await local.load('book'), { records: [], revision: 0 });
-});
+for (const operation of ['write', 'save']) {
+  test(`a failed ${operation} leaves neither partial records nor a new revision`, async () => {
+    const local = createRecords({ indexedDB: new IDBFactory(), keyRange: FakeKeyRange });
+    const first = { address, scope: 'global', tags: ['First'], version: null };
+    // IndexedDB rejects an uncloneable value synchronously, after the first put was queued.
+    await assert.rejects(local[operation]('book', [first, { ...first, scope: 'eip155:1', tags: [() => {}] }]));
+    assert.deepEqual(await local.load('book'), { records: [], revision: 0 });
+  });
+}
 
 test('connecting a server from an unreadable book opens one that can be saved to', async () => {
   const { store, make, corrupt } = harness();
