@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { checksumAddress } from '../../extension/checksum.js';
-import { address, other, record, start, edit, input, save, submit, shownAddress, contrast, tagFor, wallets } from './controller.js';
+import { address, other, record, start, edit, input, submit, shownAddress, contrast, tagFor, wallets } from './controller.js';
 
 test('500 addresses retain native text, navigation, selection and copying; disabling removes only our UI', async ({ page }) => {
   const row = `<p><a href="/address/${address}">0xabab…abab</a><button data-copy="${address}">Copy</button></p>`;

@@ -107,6 +107,8 @@ export function createEditor(container, { address, scope: opened, state, save, c
   if (popup) panel.classList.add('popup');
   container.replaceChildren(panel);
   const get = selector => panel.querySelector(selector);
+  const list = get('.lines');
+  const clear = get('.clear');
   if (popup || modal) get('code').classList.add('whole');
   get('.save').onclick = event => { if (event.isTrusted) commit(); };
   // A description belongs to the network the editor was opened for. Like the
@@ -241,7 +243,7 @@ export function createEditor(container, { address, scope: opened, state, save, c
     if (menuFor) closeMenu();
     else if (phase !== 'saving') finish();
   });
-  if (get('.clear')) get('.clear').onclick = () => {
+  if (clear) clear.onclick = () => {
     if (fresh.tag.trim()) { lines.push(fresh); fresh = blank(); }
     for (const item of lines) item.removed = true;
     adding = false;
@@ -399,7 +401,7 @@ export function createEditor(container, { address, scope: opened, state, save, c
   // line, or back, changes the panel's height and moves it.
   const wraps = new ResizeObserver(() => { if (!closed) onLayout(); });
   wraps.observe(panel);
-  const rowOf = item => [...panel.querySelectorAll('.row')][all().indexOf(item)];
+  const rowOf = item => list.children[all().indexOf(item)];
   // One line's state, said on the line: tinted while it has something to save,
   // plain once it is saved.
   function showLine(item, row = rowOf(item)) {
@@ -433,7 +435,7 @@ export function createEditor(container, { address, scope: opened, state, save, c
     const counts = new Map();
     for (const item of lines) if (!item.removed) counts.set(item.scope, (counts.get(item.scope) || 0) + 1);
     // Keep the saved lines in place while their confirmation is visible.
-    if (phase !== 'saved') get('.lines').classList.toggle('ranked', [...counts.values()].some(count => count > 1));
+    if (phase !== 'saved') list.classList.toggle('ranked', [...counts.values()].some(count => count > 1));
     panel.querySelectorAll('.row').forEach((row, index) => {
       const item = items[index];
       const input = row.querySelector('textarea');
@@ -451,7 +453,7 @@ export function createEditor(container, { address, scope: opened, state, save, c
     get('.add').disabled = busy;
     get('.discard').disabled = phase !== 'idle';
     get('.close').disabled = (popup && phase !== 'idle') || (modal && phase === 'saving');
-    if (get('.clear')) get('.clear').disabled = busy || !lines.some(item => !item.removed);
+    if (clear) clear.disabled = busy || !lines.some(item => !item.removed);
     updateActions();
   }
   // Typing updates only this line and the actions. Never rebuild icons or
@@ -478,7 +480,7 @@ export function createEditor(container, { address, scope: opened, state, save, c
     submit.title = removing ? 'Remove all tags and descriptions' : 'Save (Enter)';
     if (submit.textContent !== label) submit.textContent = label;
   }
-  const cancelDrag = reorderTags(get('.lines'), (from, to) => {
+  const cancelDrag = reorderTags(list, (from, to) => {
     const [moved] = lines.splice(from, 1);
     lines.splice(to, 0, moved);
     // Only order within a network is stored. Moving a line back to its
@@ -508,7 +510,7 @@ export function createEditor(container, { address, scope: opened, state, save, c
     cancelDrag();
     closeMenu();
     const items = all();
-    get('.lines').replaceChildren(...items.map((item, index) => {
+    list.replaceChildren(...items.map((item, index) => {
       const row = element('div', undefined, { class: item === fresh ? 'row fresh' : 'row' });
       // A tag is one line of text, but a long one wraps so the whole name is
       // always in view; Enter saves, so it never holds a line break.
@@ -616,7 +618,7 @@ export function createEditor(container, { address, scope: opened, state, save, c
     let writes;
     try { writes = plan(items); }
     catch (error) { get('.notice').textContent = error.message; queueMicrotask(onLayout); return; }
-    const rows = [...panel.querySelectorAll('.row')].filter((row, index) => pending(items[index]));
+    const rows = [...list.children].filter((_, index) => pending(items[index]));
     phase = 'saving';
     for (const row of rows) row.classList.remove('refused');
     guard();

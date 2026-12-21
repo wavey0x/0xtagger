@@ -57,8 +57,8 @@ export const edit = (page, index = 0) => page.getByRole('button', { name: 'Edit 
 export const tagFor = (page, id) => page.locator(`#${id} + [data-0xtagger-edit], #${id} [data-0xtagger-edit]`).getByRole('button');
 export const input = page => page.getByRole('textbox', { name: 'Tag 1', exact: true });
 // Enter saves from a tag field or the Save button. Undo restores a removed line.
-export const save = page => page.getByRole('dialog').locator('.row.dirty textarea:not(:disabled), .row.fresh textarea, .save:enabled').first();
-export const submit = page => save(page).press('Enter');
+export const submit = page => page.getByRole('dialog')
+  .locator('.row.dirty textarea:not(:disabled), .row.fresh textarea, .save:enabled').first().press('Enter');
 export const shownAddress = page => page.getByRole('dialog').locator('code');
 export const health = page => page.evaluate(() => window.controller.health);
 // What the toolbar is told: the controller's own health plus the adapter reading the page.
