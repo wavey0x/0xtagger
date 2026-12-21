@@ -328,6 +328,12 @@ test('search and manual entry preserve the wallet, chosen chain and existing nam
     await page.keyboard.type('Team reserve');
     await page.keyboard.press('Enter');
     await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('#results .record')).toHaveCount(0);
+    await search.fill('Team reserve');
+    await expect(page.locator('#results .address-full')).toHaveText(checksumAddress(fresh));
+    await page.locator('#filter').click();
+    await page.locator('#by-network').selectOption('eip155:42170');
+    await expect(page.locator('#results .record')).toHaveCount(1);
     const records = (await (await api.get(base + '/tags')).json()).records;
     expect(records.filter(item => item.address === wallet)).toEqual(expect.arrayContaining([
       expect.objectContaining({ scope: 'eip155:1', tags: ['Operations'] }),

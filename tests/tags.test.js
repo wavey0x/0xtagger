@@ -28,6 +28,7 @@ test('a book carrying a source this build has never heard of still loads, and na
   const record = { address: '0x' + 'ab'.repeat(20), scope: 'global', tags: ['Treasury'], version: 'v1', source: 'some:future-source' };
   assert.deepEqual(validateSnapshot({ records: [record] }), [record]);
   assert.equal(sourceName('some:future-source'), 'some:future-source');
+  assert.equal(sourceName('constructor'), 'constructor');
   assert.equal(sourceName('safe:page'), 'Safe');
   assert.equal(sourceName(undefined), '');
 });

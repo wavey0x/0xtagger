@@ -13,7 +13,7 @@ export function watchBook(held, render) {
     if (message?.type !== 'Updated') return;
     if (message.state) { render(message.state); return; }
     const next = applyChange(held(), message);
-    if (next) render(next);
+    if (next) render(next, message.change);
     else rpc({ type: 'State' }).then(result => render(result.state)).catch(() => {});
   });
 }

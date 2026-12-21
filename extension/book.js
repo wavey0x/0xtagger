@@ -1,5 +1,5 @@
 import { $, emptyState, syncText, bookPicker, connectForm, dismissDialog, tooltips, networkPicker, resultHints, resultKeys, shortAddress } from './ui.js';
-import { currentSnapshot, parseAddress, recordKey, readBookFile, writeBookFile, reviewImport, sourceName, searchEntries, filterEntries, matchName } from './shared.js';
+import { currentSnapshot, parseAddress, recordKey, readBookFile, writeBookFile, reviewImport, sourceName, searchEntry, filterEntries, matchName } from './shared.js';
 import { compareScopes, scopeName } from './networks.js';
 import { addressIdentity, checksumAddress } from './checksum.js';
 import { createEditor, editorStyles } from './editor.js';
@@ -112,13 +112,13 @@ function connect() {
 $('#connect-empty').onclick = connect;
 const picker = manageBooks ? bookPicker({ connect, remove: askRemove, tell }) : () => {};
 $('#location').closest('.connection-line').hidden = !manageBooks;
-function render(next = state) {
+function render(next = state, change) {
   if (!currentSnapshot(next, state)) return;
   if (state.error && !next.error && $('#message').textContent === state.error) tell('');
   const switched = next.activeBook !== state.activeBook;
   const updated = switched || next.records !== state.records || next.readOnly !== state.readOnly;
   if (switched) { searchField.value = ''; clearFilters(); quickNetwork.reset(); limit = SHOWN; tell(''); }
-  if (updated) indexBook(next, switched || next.readOnly !== state.readOnly);
+  if (updated) indexBook(next, switched || next.readOnly !== state.readOnly, change);
   state = next;
   picker(state);
   // A confirmation belongs to the book named in its text. Another open
@@ -161,27 +161,41 @@ function render(next = state) {
   sharing.update(state);
 }
 const keyOf = record => recordKey(record.address, record.scope);
-function indexBook(next, reset) {
-  const count = new Set(next.records.map(record => record.address)).size;
-  total = `${count.toLocaleString()} address${count === 1 ? '' : 'es'}`;
-  filterOptions(networkFilter, 'Any network', next.records.map(record => record.scope), scopeName, reset, compareScopes);
-  filterOptions(sourceFilter, 'Any source', next.records.map(record => record.source || '-'),
-    key => key === '-' ? 'No source' : sourceName(key), reset);
-  // Reading a new revision should leave unrelated rows, their checksums
-  // and any copy feedback alone. Cache only rows the user has visited.
-  const previous = new Map();
-  if (!reset) for (const entry of entries) if (entry.row) previous.set(keyOf(entry.record), entry);
-  entries = searchEntries(next.records);
-  for (const entry of entries) {
-    const held = previous.get(keyOf(entry.record));
-    if (held && held.record.version === entry.record.version) entry.row = held.row;
+function indexBook(next, reset, change) {
+  let filtersChanged = true;
+  if (!reset && change && next.stateRevision === state.stateRevision + 1) {
+    const { address, scope, record } = change;
+    const index = entries.findIndex(item => item.record.address === address && item.record.scope === scope);
+    const previous = entries[index]?.record;
+    if (previous) entries.splice(index, 1);
+    if (record) entries.push(searchEntry(record));
+    filtersChanged = !previous || !record || previous.source !== record.source;
+  } else {
+    // Preserve visited rows, their checksums and any copy feedback across a sync.
+    const previous = new Map();
+    if (!reset) for (const entry of entries) if (entry.row) previous.set(keyOf(entry.record), entry);
+    entries = next.records.map(searchEntry);
+    if (previous.size) for (const entry of entries) {
+      const held = previous.get(keyOf(entry.record));
+      if (held && held.record.version === entry.record.version) entry.row = held.row;
+    }
   }
   entries.sort((one, two) => one.record.tags[0].localeCompare(two.record.tags[0]) ||
     one.record.address.localeCompare(two.record.address) || one.record.scope.localeCompare(two.record.scope));
+  if (!filtersChanged) return;
+  const addresses = new Set(), networks = new Set(), sources = new Set();
+  for (const record of next.records) {
+    addresses.add(record.address);
+    networks.add(record.scope);
+    sources.add(record.source || '-');
+  }
+  total = `${addresses.size.toLocaleString()} address${addresses.size === 1 ? '' : 'es'}`;
+  filterOptions(networkFilter, 'Any network', networks, scopeName, reset, compareScopes);
+  filterOptions(sourceFilter, 'Any source', sources, key => key === '-' ? 'No source' : sourceName(key), reset);
 }
 function filterOptions(select, label, choices, describe, reset, compare) {
   const value = select.value;
-  const options = [...new Set(choices)].map(key => new Option(describe(key), key));
+  const options = [...choices].map(key => new Option(describe(key), key));
   options.sort((a, b) => compare ? compare(a.value, b.value) : a.label.localeCompare(b.label));
   select.replaceChildren(new Option(label, ''), ...options);
   if (!reset && options.some(item => item.value === value)) select.value = value;
@@ -381,7 +395,8 @@ function showResults(matches, typing) {
   const keep = visibleRows.every((row, i) => row === page[i]?.row);
   // Put the first screen under the keyboard immediately. Further batches
   // belong to this query only and stop as soon as the query or book changes.
-  const first = typing && !document.hidden ? Math.max(BATCH, keep ? visibleRows.length : 0) : page.length;
+  const batch = (typing || !visibleRows.length) && !document.hidden;
+  const first = batch ? Math.max(BATCH, keep ? visibleRows.length : 0) : page.length;
   const rows = page.slice(0, first).map(rowFor);
   if (keep) {
     if (rows.length > visibleRows.length) results.append(...rows.slice(visibleRows.length));

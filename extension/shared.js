@@ -139,7 +139,7 @@ const SOURCE_NAMES = {
   'arkham:api': 'Arkham',
   agent: 'Agent',
 };
-export const sourceName = source => SOURCE_NAMES[source] || source || '';
+export const sourceName = source => Object.hasOwn(SOURCE_NAMES, source) ? SOURCE_NAMES[source] : source || '';
 
 // A lookup should lead to the same name in either view. Cache lowercase
 // names for the lifetime of each immutable record, including its aliases.
@@ -166,11 +166,11 @@ export function matchName(record, query, tags = namesOf(record)) {
 }
 
 // Only the full book shows and searches network and source columns.
-export function searchEntries(records) {
-  return records.map(record => ({
+export function searchEntry(record) {
+  return {
     record, names: namesOf(record),
-    metadata: [scopeName(record.scope), sourceName(record.source)].join('\n').toLocaleLowerCase(),
-  }));
+    metadata: (scopeName(record.scope) + '\n' + sourceName(record.source)).toLocaleLowerCase(),
+  };
 }
 
 export function filterEntries(entries, value) {
@@ -185,7 +185,7 @@ export function filterEntries(entries, value) {
     if (hit) groups[hit.rank].push(entry);
     else if (entry.metadata.includes(query)) groups[5].push(entry);
   }
-  return groups.flat();
+  return [].concat(...groups);
 }
 
 // A name a website displays is worth offering back only if it is a name: not
