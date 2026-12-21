@@ -12,21 +12,16 @@ import { addressGroup, addressLink, addressText, collect } from './detect.js';
 //   scanRoot  optional enclosing widget whose identity must be rescanned together
 //   styles   CSS the site's own elements need while this adapter is active
 //   watch    extra attributes whose changes should trigger a rescan
-//   network  optional chain of a found display, where the site says it
-//            somewhere other than the display's own explorer link
 //
 // Everything below is data about a site. Add a website by adding an entry;
 // no core file needs to know it exists.
-const site = ({ rules, watch = [], network, ...adapter }) => ({
+const site = ({ rules, watch = [], ...adapter }) => ({
   ...adapter,
   // The controller checks this before it paints, so it travels with the
   // adapter as well as with its rules.
   allowed: rules.allowed,
   watch: [...new Set([...(rules.attributes || []), ...(rules.identifies || []), ...watch])],
-  scan: (root, { url }) => {
-    const found = collect(root, url, rules);
-    return network ? found.map(item => ({ ...item, network: network(item.element) || item.network })) : found;
-  },
+  scan: (root, { url }) => collect(root, url, rules),
 });
 
 // seen: etherscan.io/ — search `vitalik.eth`; the last result links
@@ -402,19 +397,20 @@ const styfiIdentity = element => {
   const heading = element.matches(STYFI_HEADING);
   const links = heading ? [element] : [...element.parentElement.querySelectorAll(':scope > a.explorer-link')];
   const link = links.length === 1 && addressLink(links[0], element.baseURI);
-  if (link?.network !== 'eip155:1') return false;
+  if (link?.network !== 'eip155:1') return null;
   const address = link.address;
-  if (!heading && styfiAccount(element) !== address) return false;
+  if (!heading && styfiAccount(element) !== address) return null;
   // The two responsive labels coexist in the DOM. Check each abbreviation,
   // including the hidden one, without joining them or mistaking ENS for proof.
   const labels = element.matches(STYFI_ADDRESS)
     ? [...element.parentElement.querySelectorAll('.address-label,.address-label-compact,.address-faint')] : [element];
-  return labels.length > 0 && labels.every(label => {
+  const consistent = labels.length > 0 && labels.every(label => {
     const text = label.textContent.trim().toLowerCase();
     const full = parseAddress(text);
     const fragment = text.match(/(?:^| · )(0x[0-9a-f]+)[.…]+([0-9a-f]+)$/);
     return (!full || full === address) && (!fragment || address.startsWith(fragment[1]) && address.endsWith(fragment[2]));
   });
+  return consistent ? link : null;
 };
 
 const styfiAdapter = site({
@@ -475,10 +471,8 @@ const styfiAdapter = site({
   },
   rules: {
     targets: STYFI_TARGETS,
-    anchors: STYFI_TARGETS,
     allowed: STYFI_ADDRESS,
-    sources: element => [styfiAccount(element)],
-    skip: element => !styfiIdentity(element),
+    resolve: styfiIdentity,
   },
 });
 
@@ -528,9 +522,6 @@ const dolomiteExplorer = element => {
   const links = tools.length === 1 ? tools[0].querySelectorAll(':scope > a.explorer-link') : [];
   return links.length === 1 ? addressLink(links[0], element.baseURI) : null;
 };
-const dolomiteOwner = element => element.matches(DOLOMITE_HEADING) ? null
-  : parseAddress(element.getAttribute('aria-label')?.match(DOLOMITE_LABEL)?.[1]);
-const dolomiteRow = element => parseAddress(element.closest('tr[data-account]')?.dataset.account.split('/')[0]);
 
 const dolomiteAdapter = site({
   id: 'Dolomite Watch',
@@ -572,16 +563,17 @@ const dolomiteAdapter = site({
   },
   rules: {
     targets: DOLOMITE_TARGETS,
-    anchors: DOLOMITE_TARGETS,
     allowed: DOLOMITE_OWNER,
-    // Label, row and Etherscan link have to agree; the kernel refuses a
-    // display whose evidence names two wallets.
-    sources: element => [dolomiteOwner(element), dolomiteExplorer(element)?.address, dolomiteRow(element)],
-    skip: element => {
+    resolve: element => {
       const explorer = dolomiteExplorer(element);
-      if (explorer?.network !== 'eip155:1') return true;
-      if (element.matches(DOLOMITE_OWNER) && !dolomiteOwner(element)) return true;
-      return !agrees(element, explorer.address);
+      if (explorer?.network !== 'eip155:1') return null;
+      if (element.matches(DOLOMITE_OWNER)) {
+        const owner = parseAddress(element.getAttribute('aria-label')?.match(DOLOMITE_LABEL)?.[1]);
+        if (owner !== explorer.address) return null;
+      }
+      const row = element.closest('tr[data-account]');
+      if (row && parseAddress(row.dataset.account.split('/')[0]) !== explorer.address) return null;
+      return agrees(element, explorer.address) ? explorer : null;
     },
   },
 });
@@ -652,7 +644,6 @@ const yriskAdapter = site({
   subject: YRISK_HEADING,
   scanRoot: root => root.closest?.('.address-line,.act-who,.what,.drawer-head') || root,
   watch: ['data-copy'],
-  network: element => yriskLine(element)?.network,
   // Contract names and loan rows truncate in their own cells; the borrower
   // column has no bound of its own, so a long name gets one there.
   styles: `.address-line > a[data-0xtagger-tag], .act-who > a[data-0xtagger-tag], .what > a[data-0xtagger-tag] {
@@ -678,9 +669,7 @@ const yriskAdapter = site({
   },
   rules: {
     targets: YRISK_DISPLAY,
-    anchors: YRISK_DISPLAY,
-    sources: element => [yriskLine(element)?.address],
-    skip: element => !yriskLine(element),
+    resolve: yriskLine,
   },
 });
 

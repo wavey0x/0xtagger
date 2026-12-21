@@ -30,6 +30,7 @@ test('Dolomite Watch tags account owners and keeps opening, copying and Ethersca
 test('Dolomite Watch owner evidence must agree: label, row, Etherscan link and shown address', async ({ page }) => {
   await open(page, dolomitePage(
     dolomiteRow(address, { rowOwner: other }) +
+    dolomiteRow(address, { rowOwner: '' }) +
     dolomiteRow(address, { label: other }) +
     dolomiteRow(address, { label: 'someone' }) +
     dolomiteRow(address, { href: `https://basescan.org/address/${address}` }) +
@@ -43,6 +44,15 @@ test('Dolomite Watch owner evidence must agree: label, row, Etherscan link and s
   await page.locator('#view .explorer-link').last().evaluate((link, at) => { link.href = `https://etherscan.io/address/${at}`; }, address);
   await expect(sound).toHaveAttribute('data-0xtagger-tag', 'Treasury');
   expect(await reported(page)).toMatchObject({ status: 'ready' });
+});
+
+test('a drawer heading and its explorer control must agree on the network too', async ({ page }) => {
+  await open(page, dolomitePage(dolomiteRow(address)) + `<script>
+    window.openAccount('${address}', '1');
+    document.querySelector('#account a.drawer__title').href = 'https://basescan.org/address/${address}';
+  </script>`);
+  await expect(owner(page)).toHaveAttribute('data-0xtagger-tag', 'Treasury');
+  await expect(heading(page)).not.toHaveAttribute('data-0xtagger-address');
 });
 
 test('Dolomite Watch tags market holders and both sides of an activity transfer', async ({ page }) => {
