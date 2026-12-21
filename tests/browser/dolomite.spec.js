@@ -27,6 +27,21 @@ test('Dolomite Watch tags account owners and keeps opening, copying and Ethersca
   await expect(page.locator('#account .asset__symbol')).not.toHaveAttribute('data-0xtagger-address');
 });
 
+test('a recognized wallet button still respects hidden, inert and editable regions', async ({ page }) => {
+  await open(page, dolomitePage(dolomiteRow(address).repeat(4)) + `<script>
+    const owners = document.querySelectorAll('button.account-link');
+    owners[0].closest('tr').inert = true;
+    owners[1].closest('td').contentEditable = 'true';
+    owners[2].setAttribute('aria-hidden', 'true');
+  </script>`);
+  await expect(owner(page).last()).toHaveAttribute('data-0xtagger-tag', 'Treasury');
+  await expect(page.locator('#view [data-0xtagger-address]')).toHaveCount(1);
+  await page.locator('#view tbody tr').first().evaluate(row => { row.inert = false; });
+  await expect(owner(page).first()).toHaveAttribute('data-0xtagger-tag', 'Treasury');
+  await owner(page).first().click();
+  expect(await page.evaluate(() => window.opened)).toBe(address);
+});
+
 test('Dolomite Watch owner evidence must agree: label, row, Etherscan link and shown address', async ({ page }) => {
   await open(page, dolomitePage(
     dolomiteRow(address, { rowOwner: other }) +

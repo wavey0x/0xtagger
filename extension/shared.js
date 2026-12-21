@@ -23,11 +23,6 @@ export function normalizeDescription(value = '') {
 export const UI_ATTRIBUTE = 'data-0xtagger-ui';
 export const UI = `[${UI_ATTRIBUTE}]`;
 
-// Elements that are editable, interactive, or not a display surface. The
-// detection kernel and the controller's final check share this one list.
-export const UNSAFE_HOST = 'input,textarea,select,script,style,button,[hidden],[inert],[role="button"],.sr-only,' +
-  `[aria-hidden="true"],[contenteditable]:not([contenteditable="false"]),${UI}`;
-
 // How long a page waits before it is scanned again, given what the last scan
 // cost. A scan is cheap where a page is small or a change is local, and those
 // keep the ordinary 40ms. Where one is expensive — a long list under something

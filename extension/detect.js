@@ -1,5 +1,10 @@
-import { parseAddress, query, UI, UNSAFE_HOST } from './shared.js';
+import { parseAddress, query, UI } from './shared.js';
 import { explorerNetwork, scopeOf } from './networks.js';
+
+const EXCLUDED = 'input,textarea,select,script,style,[hidden],[inert],.sr-only,' +
+  `[aria-hidden="true"],[contenteditable]:not([contenteditable="false"]),${UI}`;
+const BUTTON = 'button,[role="button"]';
+export const UNSAFE_HOST = `${EXCLUDED},${BUTTON}`;
 
 // Block explorers and wallet apps address a wallet the same way.
 const ADDRESS_PATH = /^\/address\/([^/]+)\/?$/;
@@ -114,12 +119,7 @@ export function addressLink(element, url) {
 //   sources     extra addresses to check against the display
 //   resolve     a widget that requires its own proof of address and network.
 //               Returning null disqualifies the widget, even if it has a link.
-function identify(element, url, { attributes = [], identifies = [], anchors, named, denied, keeps, allowed, sources, resolve }) {
-  // The nearest interactive host, and it has to be the allowed one itself:
-  // sitting inside something an adapter vouched for says nothing about the
-  // editable field in between.
-  const host = element.closest(UNSAFE_HOST);
-  if (host && !(allowed && host.matches(allowed))) return null;
+function identify(element, url, { attributes = [], identifies = [], anchors, named, denied, keeps, sources, resolve }) {
   const wallet = resolve?.(element);
   if (resolve && !wallet) return null;
   const shown = element.textContent.trim().toLowerCase().replace(/\s/g, '');
@@ -156,9 +156,12 @@ function identify(element, url, { attributes = [], identifies = [], anchors, nam
 // Identify every candidate an adapter's rules select within a changed branch.
 export function collect(root, url, rules) {
   const candidates = rules.candidates ? rules.candidates(root) : query(root, rules.targets);
+  // Exempt only the recognized button. Hidden or editable content and
+  // controls around it still disqualify the display.
+  const excluded = rules.allowed ? `${EXCLUDED},:is(${BUTTON}):not(${rules.allowed})` : UNSAFE_HOST;
   const found = [];
   for (const element of candidates) {
-    if (rules.skip?.(element)) continue;
+    if (element.closest(excluded) || rules.skip?.(element)) continue;
     const identity = identify(element, url, rules);
     if (identity) found.push({ element, ...identity });
   }

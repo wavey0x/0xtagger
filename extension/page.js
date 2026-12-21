@@ -1,6 +1,6 @@
 import { adapters } from './adapters.js';
 import { addressAt } from './detect.js';
-import { applyChange, currentSnapshot, rpc, parseAddress, query, recordKey, normalizeScope, scanDelay, usableName, UI, UI_ATTRIBUTE, UNSAFE_HOST } from './shared.js';
+import { applyChange, currentSnapshot, rpc, parseAddress, query, recordKey, normalizeScope, scanDelay, usableName, UI, UI_ATTRIBUTE } from './shared.js';
 import { createEditor } from './editor.js';
 import { createOverlay, isolateControls } from './overlay.js';
 import { TAG_ICON } from './icons.js';
@@ -370,9 +370,7 @@ export async function createPageController({
   function validate(item) {
     const element = item.element;
     const address = parseAddress(item.address);
-    const host = element.closest(UNSAFE_HOST);
     if (!address || !(element instanceof win.HTMLElement) || !element.isConnected ||
-        (host && !(adapter.allowed && host.matches(adapter.allowed))) ||
         element.querySelector('input,textarea,select,button,a[href],[role="button"],[contenteditable]:not([contenteditable="false"])')) return null;
     const style = win.getComputedStyle(element);
     if (style.display === 'none' || style.visibility === 'hidden' || !element.getClientRects().length) return null;

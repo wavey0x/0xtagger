@@ -1,6 +1,6 @@
-import { parseAddress, query, usableName, UI, UNSAFE_HOST } from './shared.js';
+import { parseAddress, query, usableName, UI } from './shared.js';
 import { etherscanNetwork, explorerNetwork, safeNetwork, scopeOf } from './networks.js';
-import { addressGroup, addressLink, addressText, collect } from './detect.js';
+import { addressGroup, addressLink, addressText, collect, UNSAFE_HOST } from './detect.js';
 
 // An adapter describes one website to the detection kernel:
 //
@@ -17,8 +17,7 @@ import { addressGroup, addressLink, addressText, collect } from './detect.js';
 // no core file needs to know it exists.
 const site = ({ rules, watch = [], ...adapter }) => ({
   ...adapter,
-  // The controller checks this before it paints, so it travels with the
-  // adapter as well as with its rules.
+  // The edit control must sit beside a site's own wallet button.
   allowed: rules.allowed,
   watch: [...new Set([...(rules.attributes || []), ...(rules.identifies || []), ...watch])],
   scan: (root, { url }) => collect(root, url, rules),
