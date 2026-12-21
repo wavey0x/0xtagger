@@ -390,7 +390,8 @@ export async function createPageController({
     for (const slot of query(root, '[data-0xtagger-edit]')) if (!slot.shadowRoot) slot.remove();
     // cloneNode also copies a previous row's label. It may now show a
     // different address, or no wallet at all. Validate the original display.
-    for (const copy of query(root, `[${ADDRESS}]`)) {
+    const annotated = query(root, `[${ADDRESS}]`);
+    for (const copy of annotated) {
       if (targets.has(copy)) continue;
       copy.removeAttribute(ADDRESS);
       if (copy.hasAttribute(ANCHOR)) releaseAnchor(copy);
@@ -414,21 +415,21 @@ export async function createPageController({
     }
     // Only targets this branch covers can have gone stale. Disconnected ones
     // are swept once per batch in run(), whatever branch they were found in.
-    for (const element of query(root, `[${ADDRESS}]`)) {
-      if (!claims.has(element)) remove(element);
-    }
+    for (const element of annotated) if (!claims.has(element)) remove(element);
     const tree = root.getRootNode();
     if (claims.size && components.has(tree)) {
       for (const sheet of [pageSheet, lookSheet]) if (!tree.adoptedStyleSheets.includes(sheet)) tree.adoptedStyleSheets.push(sheet);
     }
     for (const [element, target] of claims) {
       const previous = targets.get(element);
-      if (previous && previous.address === target.address && previous.network === target.network) {
+      // A site can keep the same link and move its address into another box.
+      // Restore the old one before handing the annotation to the new display.
+      if (previous && previous.address === target.address && previous.network === target.network &&
+          previous.nameBefore === target.nameBefore && (previous.nameLine || previous.display === target.display)) {
         target.description = previous.description; target.editButton = previous.editButton;
         target.nameLine = previous.nameLine;
         target.anchor = previous.anchor;
-      }
-      else if (previous) remove(element);
+      } else if (previous) remove(element);
       // What the display said when the adapter last vouched for it, so a repaint
       // that writes the same text back can be told from one that does not.
       target.text = element.textContent.trim();
@@ -534,7 +535,7 @@ export async function createPageController({
       }
       for (const root of components.keys()) if (!root.host.isConnected) forgetComponent(root);
       paint([...refresh].map(element => targets.get(element)).filter(Boolean));
-      for (const element of [...targets.keys()]) if (!element.isConnected) remove(element);
+      for (const element of targets.keys()) if (!element.isConnected) remove(element);
       if (editorTarget) {
         const live = targets.get(editorTarget.element);
         if (!live || live.address !== editorTarget.address || live.network !== editorTarget.network) {
@@ -550,6 +551,7 @@ export async function createPageController({
     finally { cost = win.performance.now() - began; }
   }
   function schedule(root = doc) {
+    if (dirty.has(doc) && timer) return;
     dirty.add(adapter?.scanRoot?.(root) || root);
     // Far more branches than this and the whole document is the cheaper scan.
     if (dirty.size > 256) { dirty.clear(); dirty.add(doc); }
@@ -608,7 +610,7 @@ export async function createPageController({
   // Links and presentation always matter; the active adapter adds the
   // attributes its own site keeps address evidence in.
   const PRESENTATION = ['class', 'hidden', 'style', 'data-theme', 'data-color-scheme', 'data-mode', 'data-dark', 'dark'];
-  const WATCHED = ['href', 'contenteditable', 'inert', 'role', ...PRESENTATION];
+  const WATCHED = ['href', 'contenteditable', 'inert', 'aria-hidden', 'role', ...PRESENTATION];
   const observer = new MutationObserver(handleChanges);
   function observe(tree = doc.documentElement, watcher = observer) {
     watcher.observe(tree, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true,

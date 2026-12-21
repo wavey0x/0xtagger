@@ -809,6 +809,30 @@ test('a name beside a site\'s own icon leaves the icon alone', async ({ page }) 
   await expect(page.locator('#cell [data-0xtagger-edit]')).toHaveCount(0);
 });
 
+test('a site toggling aria-hidden removes and restores wallet controls with the row', async ({ page }) => {
+  await start(page);
+  const wallet = page.locator('#first');
+  await expect(wallet).toHaveAttribute('data-0xtagger-tag', 'Treasury');
+  await wallet.evaluate(link => link.parentElement.setAttribute('aria-hidden', 'true'));
+  await expect(wallet).not.toHaveAttribute('data-0xtagger-address');
+  await expect(wallet.locator('..').locator('[data-0xtagger-edit]')).toHaveCount(0);
+  await wallet.evaluate(link => link.parentElement.removeAttribute('aria-hidden'));
+  await expect(wallet).toHaveAttribute('data-0xtagger-tag', 'Treasury');
+});
+
+test('changing the address wrapper leaves one annotation and disabling restores the entire link', async ({ page }) => {
+  await start(page, { html: `<header>Explorer</header><main><a id="wallet" href="/address/${address}"><span id="inner" style="display:block">${address}</span></a></main>` });
+  const link = page.locator('#wallet');
+  await expect(page.locator('#inner')).toHaveAttribute('data-0xtagger-tag', 'Treasury');
+  await page.locator('#inner').evaluate(inner => { inner.style.display = 'inline'; });
+  await expect(link).toHaveAttribute('data-0xtagger-tag', 'Treasury');
+  await expect(page.locator('[data-0xtagger-tag]')).toHaveCount(1);
+  await page.evaluate(() => window.controller.stop());
+  await expect(page.locator('[data-0xtagger-tag], [data-0xtagger-edit]')).toHaveCount(0);
+  await expect(link).toHaveText(address);
+  await expect(link).toHaveAttribute('href', '/address/' + address);
+});
+
 test("an address page keeps its own address beside the name it is given", async ({ page }) => {
   await start(page, { site: `https://etherscan.io/address/${address}`, html: `<header>Explorer</header><main>
     <h1>Contract <span id="mainaddress" data-highlight-target="${address}">${address}</span></h1>

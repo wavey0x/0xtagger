@@ -534,7 +534,7 @@ const dolomiteAdapter = site({
   matches: url => url.hostname === 'wlfi.wavey.info',
   subject: DOLOMITE_HEADING,
   scanRoot: root => root.closest?.('tr[data-account],.account-line,.who,.c-what--names,.drawer__owner') || root,
-  watch: ['data-account', 'aria-label', 'aria-hidden', 'aria-busy'],
+  watch: ['data-account', 'aria-label', 'aria-busy'],
   // Owners sit in a flex line with their tools and no width of their own. A
   // name is bounded so a long one cannot push a row's figures out of line;
   // a counterparty's name in an activity sentence gets less room still.
@@ -700,7 +700,7 @@ const genericAdapter = site({
   probe: () => ({ status: 'ready' }),
   textOnly: true,
   scanRoot: addressGroup,
-  watch: ['aria-hidden', 'tabindex', 'slot'],
+  watch: ['tabindex', 'slot'],
   rules: {
     candidates: addressText,
     // Attributes can contradict an otherwise complete display, never supply
