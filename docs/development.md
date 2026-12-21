@@ -26,6 +26,10 @@ Keep one current format. Native JSON exports wrap the rows in `{"records": [...]
 
 Record operations use `/tags`. GET reads the book, PUT applies version-checked edits in one transaction, and POST appends names. Record versions guard concurrent edits. The book’s ETag supports conditional reads.
 
+An editor saves all changed networks for one wallet together. An empty tag list deletes that network's record. The extension worker broadcasts the changed lists. A view applies them only if it holds the preceding revision of that book. Otherwise it reloads the book. Website messages omit descriptions.
+
+IndexedDB stores each server book's ETag with its cached rows. The worker clears that ETag before a partial write. Only a complete server snapshot can establish a new one. The separate revision counter orders local changes across all books.
+
 The hosted app can create and forget a remembered sign-in with POST and DELETE on `/tags/session`. A session requires both the book-specific `X-0xtagger-Session` header and its HttpOnly cookie. Keep these endpoints under the same proxy prefix. Extension and CLI requests use bearer keys.
 
 The installed app checks the public shell with a credential-free `HEAD` request to the book root. Its ETag covers the rendered HTML and the contents of every file in `WEB_ASSETS`. Scripts and styles share a directory named after that digest so relative imports get fresh URLs together. Keep the list complete and preserve the root ETag through the proxy. The separate `/tags` ETag tracks changes to records.

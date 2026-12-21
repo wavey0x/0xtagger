@@ -32,13 +32,19 @@ The first tag is the name shown on websites. Use **Add tag** or Shift + Enter to
 
 **Save** or Enter writes your changes. When adding several names, Enter on each new line saves and opens another line. Use ⌘ Enter or Ctrl Enter to save and finish. In the popup, × discards a draft. In the book and on websites, clicking away or using the checkmark saves an edited draft. **Cancel** and Escape discard it.
 
+Moving a tag between networks saves both lists together. If someone edited either list, the move pauses for review and your draft stays open.
+
 In the full book, expand **Add description** to save up to 1,024 characters of plain text for that address and network. Descriptions travel with exports, copies and imports. Renaming a tag preserves the description. Website tabs never receive it.
 
 **Remove all tags** in the book marks the address for removal across networks, including its descriptions. In any editor, removing the last name changes **Save** to **Remove**. Use **Undo** to restore a line, **Cancel** to keep everything or **Remove** to confirm. Clicking away keeps the address.
 
 ## Import and export
 
-Use **Import** or drop a 0xtagger JSON file or a Safe CSV onto the book. Both Safe address book and signer exports work. If every row applies to all networks, you can pick a specific network. Uncheck names to leave them out. **Select all** covers every review page. Existing records are kept. On small screens, look under **More options**.
+Use **Import** or drop a 0xtagger JSON file or a Safe CSV onto the book. On small screens, look under **More options**.
+
+Save CSV files as UTF-8. Safe address books use the header `address,name,chainId`. Leave the third column blank for all networks. Signer exports have two columns, address and name, with no header. Quote names containing commas.
+
+If every row applies to all networks, you can pick a specific network. Uncheck names to leave them out. **Select all** covers every review page. Imports keep existing records.
 
 On an enabled Safe page, choose **Import names from Safe** in the popup to request its saved names. Review them in the book before saving. The extension reads Safe's saved book only on request.
 
