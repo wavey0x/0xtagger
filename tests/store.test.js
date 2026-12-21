@@ -678,6 +678,10 @@ test('a view applies one record, and asks for the book when it has missed one', 
   assert.equal(applyChange(held, announce({ address, scope: 'global', record: renamed }, 9)), null);
   assert.equal(applyChange(held, announce({ address, scope: 'global', record: renamed }, 7)), null);
   assert.equal(applyChange(held, announce({ address, scope: 'global', record: renamed }, 8, 'book-2')), null);
+  assert.equal(applyChange(held, announce({ address: other, scope: 'global', record: renamed })), null);
+  assert.equal(applyChange(held, announce({ address, scope: 'eip155:1', record: renamed })), null);
+  assert.equal(applyChange(held, announce({ address, scope: 'global' })), null);
+  assert.equal(applyChange(held, announce({ record: null })), null);
   assert.equal(applyChange(held, { type: 'Updated', state: held }), null);
 });
 

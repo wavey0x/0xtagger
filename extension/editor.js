@@ -738,7 +738,7 @@ export function createEditor(container, { address, scope: opened, state, save, c
   const matched = lines.findIndex(item => item.scope === opened && item.tag === focusTag);
   renderLines(needsLine() ? lines.length : Math.max(0, matched));
   return {
-    focus, updateVisibility,
+    address, focus, updateVisibility,
     // Saved and showing its tick: about to close, so opening its tag again
     // starts a fresh editor rather than focusing this one.
     get confirming() { return phase === 'saved'; },

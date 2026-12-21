@@ -249,6 +249,14 @@ export function findRecord(records, address, scope) {
   return records.find(item => item.address === address && item.scope === scope) || null;
 }
 
+// Keep untouched records and their order across an edit. Open editors may
+// still hold the previous array while a write is being confirmed.
+export function replaceRecord(records, address, scope, record) {
+  const index = records.findIndex(item => item.address === address && item.scope === scope);
+  if (index < 0) return record ? records.concat(record) : records;
+  return record ? records.with(index, record) : records.toSpliced(index, 1);
+}
+
 export function currentSnapshot(next, current) {
   return Number.isSafeInteger(next?.stateRevision) && next.stateRevision >= current.stateRevision;
 }
@@ -260,8 +268,8 @@ export function applyChange(state, message) {
   if (!message?.change || message.activeBook !== state.activeBook) return null;
   if (message.stateRevision !== state.stateRevision + 1) return null;
   const { address, scope, record } = message.change;
-  const records = state.records.filter(item => item.address !== address || item.scope !== scope);
-  if (record) records.push(record);
+  if (!address || !scope || (record !== null && (record?.address !== address || record?.scope !== scope))) return null;
+  const records = replaceRecord(state.records, address, scope, record);
   return { ...state, records, stateRevision: message.stateRevision,
     syncedAt: message.syncedAt ?? state.syncedAt };
 }

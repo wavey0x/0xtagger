@@ -582,6 +582,29 @@ test('a stray space is not an edit, and a link that names nothing opens nothing'
   await expect(shownAddress(page)).toHaveText(checksumAddress(other));
 });
 
+test('single-record updates keep the correct wallet and fall back to its remaining network names', async ({ page }) => {
+  const eth = { ...record, scope: 'eip155:1', tags: ['Ethereum'], version: 'eth' };
+  await start(page, { records: [record, eth] });
+  const patch = (stateRevision, { address, scope }, record) => page.evaluate(
+    message => window.controller.patch(message), { activeBook: 'book-1', stateRevision, change: { address, scope, record } });
+  await edit(page).click();
+  await expect(input(page)).toHaveValue('Ethereum');
+  const second = { ...record, address: other, tags: ['Payroll'] };
+  expect(await patch(2, second, second)).toBe(true);
+  await expect(page.locator('#second')).toHaveAttribute('data-0xtagger-tag', 'Payroll');
+  await expect(input(page)).toHaveValue('Ethereum');
+  expect(await patch(4, eth, null)).toBe(false);
+  await expect(page.locator('#first')).toHaveAttribute('data-0xtagger-tag', 'Ethereum');
+  expect(await patch(3, eth, null)).toBe(true);
+  await expect(page.locator('#first')).toHaveAttribute('data-0xtagger-tag', 'Treasury');
+  await expect(input(page)).toHaveValue('Treasury');
+  await input(page).press('Escape');
+  expect(await patch(4, record, null)).toBe(true);
+  await expect(page.locator('#first')).not.toHaveAttribute('data-0xtagger-tag');
+  await edit(page, 1).click();
+  await expect(input(page)).toHaveValue('Payroll');
+});
+
 test('a draft nobody has touched follows the book; one with typing in it is never overwritten', async ({ page }) => {
   await start(page);
   const elsewhere = tags => page.evaluate(({ address, tags }) => window.controller.updateState({

@@ -1,6 +1,6 @@
 import { adapters } from './adapters.js';
 import { addressAt } from './detect.js';
-import { applyChange, currentSnapshot, rpc, indexBook, parseAddress, query, recordKey, normalizeScope, scanDelay, usableName, UI, UI_ATTRIBUTE, UNSAFE_HOST } from './shared.js';
+import { applyChange, currentSnapshot, rpc, parseAddress, query, recordKey, normalizeScope, scanDelay, usableName, UI, UI_ATTRIBUTE, UNSAFE_HOST } from './shared.js';
 import { createEditor } from './editor.js';
 import { createOverlay, isolateControls } from './overlay.js';
 import { TAG_ICON } from './icons.js';
@@ -33,8 +33,15 @@ export async function createPageController({
   // Whether this document is one a page embedded. Comparing the two window
   // references touches nothing a cross-origin parent would withhold.
   const embedded = framed ?? (win.top !== win);
-  let state = initialState;
-  let book = indexBook(state.records);
+  // A page only looks up one wallet at a time. Keep all of its scopes
+  // together so an edit needn't copy the entire book in every open tab.
+  let state, byAddress;
+  function loadBook({ records, ...metadata }) {
+    state = metadata;
+    byAddress = Map.groupBy(records, record => record.address);
+  }
+  const walletState = address => ({ ...state, records: byAddress.get(address) || [] });
+  loadBook(initialState);
   let adapter;
   let observed;
   let appearance;
@@ -261,7 +268,10 @@ export async function createPageController({
     editor?.updateVisibility();
   }
   function recordFor(target) {
-    return target.network && book.get(recordKey(target.address, target.network)) || book.get(recordKey(target.address));
+    const records = byAddress.get(target.address);
+    if (!records) return;
+    return (target.network && records.find(record => record.scope === target.network)) ||
+      records.find(record => record.scope === 'global');
   }
   // Measure a whole batch before touching the DOM. Reading display or overflow
   // after inserting each glyph forces the browser to lay out a long table once
@@ -679,7 +689,7 @@ export async function createPageController({
     // Existing tags keep their scope. New tags start on all networks,
     // including names suggested by the website.
     const scope = recordFor(target)?.scope || 'global';
-    editor = createEditor(overlay.box, { address: target.address, scope, newScope: 'global', state, save,
+    editor = createEditor(overlay.box, { address: target.address, scope, newScope: 'global', state: walletState(target.address), save,
       suggestion,
       visibility,
       toggleVisibility: () => {
@@ -735,9 +745,8 @@ export async function createPageController({
     if (!currentSnapshot(next, state)) return;
     const switched = next.activeBook !== state.activeBook;
     if (switched) hiddenTags.clear();
-    state = next;
-    book = indexBook(next.records);
-    if (editor) editor.updateState(next);
+    loadBook(next);
+    if (editor) editor.updateState(walletState(editor.address));
     if (switched) { clear(); schedule(); }
     else if (!paused && health.status === 'ready') {
       paint(targets.values());
@@ -748,15 +757,18 @@ export async function createPageController({
   // and only the addresses it names to repaint. A view that has fallen behind
   // says so, and the caller asks for the whole book instead.
   function patch(message) {
-    const next = applyChange(state, message);
+    const address = message?.change?.address;
+    const next = applyChange(walletState(address), message);
     if (!next) return false;
-    state = next;
-    const { address, scope, record } = message.change;
-    const key = recordKey(address, scope);
-    if (record) book.set(key, record); else book.delete(key);
-    if (editor) editor.updateState(state);
+    state.stateRevision = next.stateRevision;
+    if (next.records.length) byAddress.set(address, next.records);
+    else byAddress.delete(address);
+    if (editor?.address === address) editor.updateState(next);
     if (!paused && health.status === 'ready') {
-      paint([...targets.values()].filter(target => target.address === address));
+      const affected = [];
+      for (const target of targets.values()) if (target.address === address) affected.push(target);
+      if (!affected.length) return true;
+      paint(affected);
       reportCounts();
     }
     return true;
@@ -817,8 +829,10 @@ export async function startPage() {
   }
   function message(value, _sender, reply) {
     if (value.type === 'Updated') {
-      if (value.state) { latest = value.state; controller?.updateState(value.state); }
-      else if (!controller) missed = true;
+      if (value.state) {
+        if (controller) controller.updateState(value.state);
+        else latest = value.state;
+      } else if (!controller) missed = true;
       else if (!controller.patch(value)) resync();
     }
     if (value.type === 'Look') { look = value.look; controller?.setLook(value.look); }
@@ -838,7 +852,7 @@ export async function startPage() {
     report: value => rpc({ type: 'Health', ...value }).catch(() => {}),
     resume: () => rpc({ type: 'Resume' }).catch(() => {}),
   });
-  if (latest) controller.updateState(latest);
+  if (latest) { controller.updateState(latest); latest = null; }
   if (look !== initial.look) controller.setLook(look);
   if (disabled) controller.stop();
   else {

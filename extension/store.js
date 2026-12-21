@@ -1,4 +1,4 @@
-import { alreadyNamed, difference, findRecord, indexBook, isLoopback, matchesDraft, normalizeAPI, normalizeDescription, normalizeTags, normalizeScope, normalizeSource, parseAddress, validKey, validateImport } from './shared.js';
+import { alreadyNamed, difference, findRecord, indexBook, isLoopback, matchesDraft, normalizeAPI, normalizeDescription, normalizeTags, normalizeScope, normalizeSource, parseAddress, replaceRecord, validKey, validateImport } from './shared.js';
 import { createServerBook } from './stores/server.js';
 
 const MAX_NAME = 40;
@@ -81,8 +81,6 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
     queue = result.catch(() => {});
     return result;
   }
-  const replace = (held, address, scope, record) =>
-    [...held.filter(item => item.address !== address || item.scope !== scope), ...(record ? [record] : [])];
   // Hosted views keep their snapshot in this tab. The extension also mirrors it to disk.
   async function cacheChanges(changes, options) {
     if (local) ({ revision } = await local.write(active, changes, options));
@@ -415,8 +413,8 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
           const stale = told && (findRecord(records, address, scope)?.version ?? null) !== (current?.version ?? null);
           needsRefresh = false;
           if (stale) {
-            records = replace(records, address, scope, current);
             if (remote) await cacheChanges([current || erase(address, scope)]);
+            records = replaceRecord(records, address, scope, current);
             changed({ address, scope, record: current });
           }
           if (remote) await saveSync();
@@ -431,7 +429,7 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
         }
         throw failure;
       }
-      records = replace(records, address, scope, saved);
+      records = replaceRecord(records, address, scope, saved);
       error = null;
       needsRefresh = false;
       await saveSync();
