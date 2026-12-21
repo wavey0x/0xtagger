@@ -7,6 +7,9 @@ const syncKey = id => `sync:${id}`;
 // again is worth the round trip. Opening five tabs is not five syncs.
 const PULL_FLOOR = 60000;
 const erase = (address, scope) => ({ address, scope, tags: [] });
+// A continuing editor needs versions immediately, even if its notification
+// is still in flight. The records themselves travel only with that notice.
+const confirmation = records => ({ versions: records.map(record => record?.version ?? null) });
 
 function checkStorage(where) {
   if (where?.kind === 'device') return;
@@ -377,9 +380,10 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
         // An interrupted move is confirmed only when both sides landed.
         const current = new Map();
         for (const record of records) if (record.address === address) current.set(record.scope, record);
-        if (changes.every(item => matchesDraft(current.get(item.scope), item))) return {};
-        for (const item of changes) {
-          const held = current.get(item.scope);
+        const latest = changes.map(item => current.get(item.scope));
+        if (changes.every((item, index) => matchesDraft(latest[index], item))) return confirmation(latest);
+        for (const [index, item] of changes.entries()) {
+          const held = latest[index];
           if ((held?.version ?? null) !== item.version) throw recordConflict(item.scope, held || null);
         }
       }
@@ -404,7 +408,7 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
             changed({ address, scope, record: current });
           }
           needsRefresh = false;
-          if (changes.length === 1 && matchesDraft(current, changes[0])) return {};
+          if (changes.length === 1 && matchesDraft(current, changes[0])) return confirmation([current]);
         } else if (status && status !== 409 && status < 500) {
           needsRefresh = false;
           if (status === 401 || status === 403) changed();
@@ -418,7 +422,7 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
       error = null;
       needsRefresh = false;
       changed(recovered ? null : change);
-      return {};
+      return confirmation(saved);
     });
   }
 

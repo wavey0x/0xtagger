@@ -210,6 +210,23 @@ test('after "+", Enter saves the new tag and opens the next blank; Enter on that
   await expect(dialog).toHaveCount(0);
 });
 
+test('a continuing edit uses the confirmed version even before the book update arrives', async ({ page }) => {
+  await start(page);
+  await page.evaluate(() => { window.deferNotice = true; });
+  await edit(page).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Add tag', exact: true }).click();
+  const next = dialog.locator('.row.fresh textarea');
+  await next.fill('Third');
+  await next.press('Enter');
+  await next.fill('Fourth');
+  await next.press('Control+Enter');
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(() => window.saves.at(-1))).toMatchObject({
+    version: 'saved', tags: ['Treasury', 'Operations', 'Third', 'Fourth'],
+  });
+});
+
 test('a tag clicked while the last save is still confirming opens a fresh editor', async ({ page }) => {
   await start(page);
   await edit(page).click();
@@ -330,7 +347,9 @@ test('the tag that opened the editor closes it, saving the draft; the close butt
     const shadow = host.attachShadow({ mode: 'open' });
     await editorStyles(shadow);
     window.closings = 0;
-    createEditor(shadow, { address, scope: 'global', state: window.state, save: async draft => { window.saves.push(draft); }, close: () => { window.closings += 1; } });
+    createEditor(shadow, { address, scope: 'global', state: window.state,
+      save: async draft => { window.saves.push(draft); return { versions: ['saved'] }; },
+      close: () => { window.closings += 1; } });
   }, address);
   await input(page).fill('Kept by closing');
   await page.getByRole('button', { name: 'Save and close editor' }).click();
@@ -359,7 +378,7 @@ test('a click into another frame of the page counts as clicking away, whichever 
     window.saves = [];
     window.controller = await createPageController({ framed: true, url: () => new URL('https://etherscan.io/accounts'), report: () => {},
       state: { activeBook: 'book-1', bookName: 'default', multipleBooks: false, stateRevision: 1, records: [record] },
-      save: async draft => { window.saves.push(draft); return {}; } });
+      save: async draft => { window.saves.push(draft); return { versions: ['saved'] }; } });
   }, { address, record });
   const inner = page.frameLocator('#table');
   await inner.getByRole('button', { name: 'Edit wallet tags', exact: true }).first().click();
@@ -1022,6 +1041,18 @@ test.describe('a name the website already shows', () => {
     await tagFor(page, 'two').click();
     await expect(shownAddress(page)).toHaveText(checksumAddress(address));
     expect(await page.evaluate(() => window.saves)).toEqual([expect.objectContaining({ address: other, tags: ['Mine now'] })]);
+  });
+
+  test('an untouched suggestion yields to a name saved in another tab', async ({ page }) => {
+    await open(page, labelled('row', other, 'Website name'), [record]);
+    await tagFor(page, 'row').click();
+    await expect(input(page)).toHaveValue('Website name');
+    await page.evaluate(at => window.controller.updateState({ ...window.state, stateRevision: 2,
+      records: [{ address: at, scope: 'global', tags: ['Saved elsewhere'], version: 'two' }] }), other);
+    await expect(input(page)).toHaveValue('Saved elsewhere');
+    await expect(page.getByRole('dialog').locator('.row textarea')).toHaveCount(1);
+    await page.locator('body > header').click();
+    expect(await page.evaluate(() => window.saves)).toEqual([]);
   });
 
   // An address, or a piece of one, is not a name worth offering back.

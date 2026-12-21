@@ -1,4 +1,4 @@
-import { findRecord, MAX_DESCRIPTION_LENGTH, matchesDraft, normalizeDescription, normalizeTags, sameTags, sourceName, usableName } from './shared.js';
+import { MAX_DESCRIPTION_LENGTH, normalizeDescription, normalizeTags, sameTags, sourceName, usableName } from './shared.js';
 import { reorderTags } from './reorder.js';
 import { addressIdentity } from './checksum.js';
 import { compareScopes, quickNetworks, scopeName, scopeSymbol } from './networks.js';
@@ -32,7 +32,6 @@ export function createEditor(container, { address, scope: opened, state, save, c
   const book = state.activeBook;
   const bookName = modal || popup || state.multipleBooks ? state.bookName : '';
   const { display: displayAddress, seed } = addressIdentity(address);
-  const own = findRecord(state.records, address, opened);
   // What each network's list said when the editor last read it, and the
   // version a save to it must match.
   const seen = new Map();
@@ -40,18 +39,19 @@ export function createEditor(container, { address, scope: opened, state, save, c
   const line = (tag, scope) => ({ tag, scope, saved: { tag, scope }, removed: false, moved: false });
   let lines = [];
   let description = '';
-  const read = from => {
+  function read(held) {
     seen.clear();
-    const held = from.records.filter(item => item.address === address).sort((a, b) => compareScopes(a.scope, b.scope, opened));
-    for (const record of held) seen.set(record.scope, { tags: record.tags, version: record.version, description: record.description || '' });
+    held.sort((a, b) => compareScopes(a.scope, b.scope, opened));
+    for (const record of held) seen.set(record.scope, record);
     description = known(opened).description || '';
     lines = held.flatMap(record => record.tags.map(tag => line(tag, record.scope)));
-  };
-  read(state);
+  }
+  read(state.records.filter(item => item.address === address));
+  const own = seen.get(opened);
   // What the website calls this address. Where nothing is saved it is a
   // starting value, so saving is the only thing left to do. Where something is
   // saved the address is settled, and the site's name is not mentioned.
-  const prefill = suggestion?.name && usableName(suggestion.name) && !lines.length ? suggestion : null;
+  let prefill = suggestion?.name && usableName(suggestion.name) && !lines.length ? suggestion : null;
   // The last line is always there for a new tag, and saves like any other.
   // New tags use the caller's default, including names the website suggests.
   // Saved tags keep their scope.
@@ -63,7 +63,7 @@ export function createEditor(container, { address, scope: opened, state, save, c
   // Manual entry for a new network may already have tags on another.
   // Start on the requested blank line, leaving the existing names alone.
   const needsLine = () => !lines.length || (modal && !seen.has(opened));
-  const all = () => (needsLine() || adding || fresh.tag.trim() ? [...lines, fresh] : [...lines]);
+  const all = () => (needsLine() || adding || fresh.tag.trim() ? [...lines, fresh] : lines);
   // Compared as a save would store it, so a stray space is not an edit.
   const pending = item => !item.saved ? Boolean(item.tag.trim())
     : item.removed || item.moved || item.tag.trim() !== item.saved.tag || item.scope !== item.saved.scope;
@@ -108,7 +108,7 @@ export function createEditor(container, { address, scope: opened, state, save, c
   container.replaceChildren(panel);
   const get = selector => panel.querySelector(selector);
   if (popup || modal) get('code').classList.add('whole');
-  get('.save').onclick = event => { if (event.isTrusted) commit(all().filter(pending)); };
+  get('.save').onclick = event => { if (event.isTrusted) commit(); };
   // A description belongs to the network the editor was opened for. Like the
   // tags, it saves on leaving; Enter is a line break, so Cmd/Ctrl+Enter saves.
   if (descriptions) {
@@ -127,7 +127,7 @@ export function createEditor(container, { address, scope: opened, state, save, c
       description = input.value; showDescription(); updateActions();
     };
     input.onkeydown = event => {
-      if (!event.isComposing && event.isTrusted && event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); commit(all().filter(pending)); }
+      if (!event.isComposing && event.isTrusted && event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); commit(); }
     };
   }
   function showDescription() {
@@ -177,7 +177,7 @@ export function createEditor(container, { address, scope: opened, state, save, c
     // explicit Remove action or Enter in a field can confirm that decision.
     if (phase !== 'idle' || !edited() || removingAddress()) { finish(); return true; }
     if (!trusted) return false;
-    await commit(all().filter(pending), { leaving: true });
+    await commit({ leaving: true });
     return closed;
   }
   // Dismiss before the browser focuses the clicked website control. The
@@ -574,51 +574,31 @@ export function createEditor(container, { address, scope: opened, state, save, c
     }
   }
 
-  // The lists a save of these lines writes: for each network they touch, every
-  // line in order, with these lines as they are now and the rest as saved.
-  function plan(chosen) {
-    const touched = new Set();
-    for (const item of chosen) {
-      if (item.saved) touched.add(item.saved.scope);
-      if (!item.removed && item.tag.trim()) touched.add(item.scope);
+  // Start with an empty list for every saved network so removing its last
+  // name is a deletion. Submit all changed lists together, in display order.
+  function plan(items) {
+    const lists = new Map();
+    for (const scope of seen.keys()) lists.set(scope, []);
+    for (const item of items) {
+      const tag = item.tag.trim();
+      if (item.removed || !tag) continue;
+      if (!lists.has(item.scope)) lists.set(item.scope, []);
+      lists.get(item.scope).push(tag);
     }
-    if (descriptionDirty()) touched.add(opened);
-    const lists = new Map([...touched].map(scope => [scope, []]));
-    for (const item of all()) {
-      const now = chosen.includes(item) ? (item.removed || !item.tag.trim() ? null : { tag: item.tag.trim(), scope: item.scope }) : item.saved;
-      if (now && lists.has(now.scope)) lists.get(now.scope).push(now.tag);
-    }
-    if (descriptionDirty() && !known(opened).tags.length && !lists.get(opened)?.length) {
+    const noteChanged = descriptionDirty();
+    if (noteChanged && !seen.has(opened) && !lists.get(opened)?.length) {
       throw new Error(`Add a tag for ${scopeName(opened)} before a description.`);
     }
-    // A move is one transaction, including every list it leaves or joins.
-    return [...lists].filter(([scope, tags]) => !sameTags(tags, known(scope).tags) || scope === opened && descriptionDirty())
-      .map(([scope, tags]) => ({
-        scope, tags: normalizeTags(tags), version: versionOf(scope),
-        // Only the site's unedited suggestion has a site origin.
-        source: prefill && !known(scope).version && tags[0] === prefill.name ? prefill.source : undefined,
-        ...(scope === opened && descriptionDirty() ? { description: normalizeDescription(description) } : {}),
-      }));
-  }
-  // The version a write must match. After our own write the book's answer is
-  // the new version; until it arrives, the copy this view holds says it.
-  function versionOf(scope) {
-    const mine = seen.get(scope);
-    if (!mine?.ours) return mine?.version ?? null;
-    const held = findRecord(activeState.records, address, scope);
-    return held && matchesDraft(held, mine) ? held.version : mine.version;
-  }
-  // What a successful save leaves: the saved lines are plain again, removed
-  // ones are gone, and a new tag becomes a line with a fresh blank under it.
-  function settle(chosen, written) {
-    const scopes = new Set(written.map(entry => entry.scope));
-    lines = lines.filter(item => !(chosen.includes(item) && (item.removed || !item.tag.trim())));
-    for (const item of lines) {
-      if (chosen.includes(item)) { item.tag = item.tag.trim(); item.saved = { tag: item.tag, scope: item.scope }; item.moved = false; }
-      else if (item.saved && scopes.has(item.saved.scope)) item.moved = false;
+    const writes = [];
+    for (const [scope, tags] of lists) {
+      const previous = known(scope);
+      const note = scope === opened && noteChanged;
+      if (!note && sameTags(tags, previous.tags)) continue;
+      writes.push({ scope, tags: normalizeTags(tags), version: previous.version,
+        source: prefill && !previous.version && tags[0] === prefill.name ? prefill.source : undefined,
+        ...(note ? { description: normalizeDescription(description) } : {}) });
     }
-    if (chosen.includes(fresh) && fresh.tag.trim()) { lines.push(line(fresh.tag.trim(), fresh.scope)); fresh = blank(); }
-    adding = false;
+    return writes;
   }
   function confirmRow(row) {
     const tick = row.querySelector('.mark');
@@ -630,39 +610,39 @@ export function createEditor(container, { address, scope: opened, state, save, c
     row.classList.remove('saved');
     row.querySelector('.mark').classList.remove('confirmed');
   }
-  let retry = null;
-  async function commit(chosen, { next = false, leaving = false } = {}) {
-    if (closed || activeState.readOnly || phase !== 'idle' || activeState.activeBook !== book || (!chosen.length && !descriptionDirty())) return;
+  async function commit({ next = false, leaving = false } = {}) {
+    if (closed || activeState.readOnly || phase !== 'idle' || activeState.activeBook !== book) return;
+    const items = all();
     let writes;
-    try { writes = plan(chosen); }
+    try { writes = plan(items); }
     catch (error) { get('.notice').textContent = error.message; queueMicrotask(onLayout); return; }
-    retry = () => commit(chosen);
-    const rows = chosen.map(item => rowOf(item)).filter(Boolean);
+    const rows = [...panel.querySelectorAll('.row')].filter((row, index) => pending(items[index]));
     phase = 'saving';
     for (const row of rows) row.classList.remove('refused');
     guard();
     get('.conflict').hidden = true;
     try {
-      if (writes.length) await save({ book, address, changes: writes });
+      const { versions } = writes.length ? await save({ book, address, changes: writes }) : { versions: [] };
       if (closed) return;
-      for (const entry of writes) {
-        seen.set(entry.scope, { ...entry, ours: true, version: entry.tags.length ? entry.version : null,
-          description: entry.tags.length ? entry.description ?? known(entry.scope).description ?? '' : '' });
+      for (const [index, entry] of writes.entries()) {
+        if (!entry.tags.length) seen.delete(entry.scope);
+        else seen.set(entry.scope, { tags: entry.tags, version: versions[index],
+          description: entry.description ?? known(entry.scope).description ?? '' });
       }
-      if (writes.some(entry => entry.scope === opened)) description = known(opened).description || '';
-      settle(chosen, writes);
       if (leaving) { finish(); return; }
-      if (next || all().some(pending)) {
-        if (next) { adding = true; fresh.scope = next; }
+      prefill = null;
+      description = known(opened).description || '';
+      lines = items.filter(item => !item.removed && item.tag.trim()).map(item => line(item.tag.trim(), item.scope));
+      fresh = blank('', next || newScope);
+      adding = Boolean(next);
+      if (next) {
         phase = 'idle';
-        renderLines(next ? lines.length : null);
+        renderLines(lines.length);
         guard();
-        if (next) {
-          rowOf(fresh)?.classList.add('arriving');
-          const added = rowOf(lines.at(-1));
-          confirmRow(added);
-          confirmation = setTimeout(() => clearConfirmation(added), ACKNOWLEDGE_MS);
-        }
+        rowOf(fresh)?.classList.add('arriving');
+        const added = rowOf(lines.at(-1));
+        confirmRow(added);
+        confirmation = setTimeout(() => clearConfirmation(added), ACKNOWLEDGE_MS);
         return;
       }
       phase = 'saved';
@@ -674,19 +654,26 @@ export function createEditor(container, { address, scope: opened, state, save, c
       phase = 'idle';
       get('.notice').textContent = error.message;
       if (error.status !== 409) for (const row of rows) row.classList.add('refused');
-      // A refusal only ever means the book now says something else for one
-      // network. Show what it says and offer the two answers, each one click.
+      // Offer a choice only when the book told us what that network holds.
       if (error.status === 409 && error.scope && error.current !== undefined) {
         const scope = error.scope;
         const theirs = { tags: error.current?.tags || [], version: error.current?.version || null, description: error.current?.description || '' };
+        const acceptVersion = () => {
+          if (error.current) seen.set(scope, theirs);
+          else seen.delete(scope);
+        };
         const box = get('.conflict');
         box.hidden = false;
         const take = element('button', 'Use these', { type: 'button', class: 'quiet' });
         take.onclick = () => {
-          seen.set(scope, theirs);
+          acceptVersion();
           if (scope === opened) description = theirs.description;
           const first = lines.findIndex(item => item.saved?.scope === scope);
-          const kept = lines.filter(item => item.saved?.scope !== scope);
+          // A rejected move left the source intact. Keep its line there
+          // when accepting the destination's names, including unsaved text.
+          const kept = lines.filter(item => item.saved?.scope !== scope && (item.saved || item.scope !== scope));
+          for (const item of kept) if (item.scope === scope) item.scope = item.saved.scope;
+          if (fresh.scope === scope) { fresh = blank(); adding = false; }
           kept.splice(first < 0 ? kept.length : first, 0, ...theirs.tags.map(tag => line(tag, scope)));
           lines = kept;
           box.hidden = true; get('.notice').textContent = ''; renderLines(null);
@@ -699,8 +686,8 @@ export function createEditor(container, { address, scope: opened, state, save, c
         keep.onclick = event => {
           if (!event.isTrusted) return;
           if (scope === opened && !Object.hasOwn(writes.find(entry => entry.scope === scope) || {}, 'description')) description = theirs.description;
-          seen.set(scope, theirs);
-          box.hidden = true; get('.notice').textContent = ''; retry?.();
+          acceptVersion();
+          box.hidden = true; get('.notice').textContent = ''; commit();
         };
         box.replaceChildren(element('p', `${scopeName(scope)}: ${theirs.tags.join(' · ') || 'No tags'}`), take, keep);
         if (descriptions && theirs.description) box.prepend(element('p', theirs.description));
@@ -723,10 +710,10 @@ export function createEditor(container, { address, scope: opened, state, save, c
         addTag();
         return;
       }
-      const waiting = all().filter(pending);
+      const waiting = all().some(pending);
       // After "+", Enter keeps adding; naming a new address is usually one tag.
       const more = !event.ctrlKey && !event.metaKey && adding && event.target.closest('.row.fresh') && fresh.tag.trim() ? fresh.scope : false;
-      if (waiting.length || descriptionDirty()) commit(waiting, { next: more });
+      if (waiting || descriptionDirty()) commit({ next: more });
       else finish();
     }
   });
@@ -756,19 +743,14 @@ export function createEditor(container, { address, scope: opened, state, save, c
     updateState(next) {
       activeState = next;
       if (next.activeBook !== book) { guard(); return; }
-      for (const [scope, mine] of seen) {
-        if (!mine.ours) continue;
-        const held = findRecord(next.records, address, scope);
-        if (held && matchesDraft(held, mine)) seen.set(scope, { tags: held.tags, version: held.version, description: held.description || '' });
-        else if (!held && !mine.tags.length) seen.delete(scope);
-      }
       if (phase === 'idle' && !edited()) {
         const held = next.records.filter(item => item.address === address);
         const same = held.length === seen.size && held.every(item => sameTags(item.tags, known(item.scope).tags) && item.version === known(item.scope).version);
         if (!same) {
           const inputs = [...panel.querySelectorAll('.row textarea')];
           const here = inputs.indexOf(panel.getRootNode().activeElement);
-          read(next);
+          if (untouched()) { fresh = blank(); prefill = null; }
+          read(held);
           renderLines(here >= 0 ? here : null);
         }
       }

@@ -345,6 +345,37 @@ test('search and manual entry preserve the wallet, chosen chain and existing nam
   } finally { await api.dispose(); }
 });
 
+test('a conflicting network move leaves the source intact and can be retried as one edit', async ({ page, request }) => {
+  const wallet = '0x' + 'b6'.repeat(20);
+  const baseScope = 'eip155:8453';
+  const read = async () => (await (await request.get(base + '/tags', { headers: key })).json()).records
+    .filter(item => item.address === wallet);
+  const original = await put(request, base, wallet, 'global', ['Move test', 'Operations'], { description: 'Global note' });
+  const target = await put(request, base, wallet, baseScope, ['Base name']);
+  await unlock(page);
+  await page.locator('#results .record', { hasText: 'Move test' }).click();
+  const dialog = page.getByRole('dialog');
+  const move = async () => {
+    await dialog.locator('.network').nth(1).click();
+    await page.getByRole('option', { name: /Base/ }).click();
+  };
+  await move();
+  const elsewhere = await put(request, base, wallet, baseScope, ['New base name'], { version: target.version });
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog.locator('.conflict')).toContainText('New base name');
+  expect(await read()).toEqual(expect.arrayContaining([original, elsewhere]));
+  await dialog.getByRole('button', { name: 'Use these' }).click();
+  await expect(dialog.locator('.save-scope')).toHaveText(['All networks', 'All networks', 'Base']);
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  await move();
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await read()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ scope: 'global', tags: ['Move test'], description: 'Global note' }),
+    expect.objectContaining({ scope: baseScope, tags: ['Operations', 'New base name'] }),
+  ]));
+});
+
 test('opening on a phone carries only the HTTPS book path, never a key or search', async ({ page, context }) => {
   const origin = 'https://book.example:8443';
   const link = origin + '/private/0xtagger/';

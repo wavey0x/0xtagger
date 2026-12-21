@@ -31,13 +31,15 @@ export async function start(page, { html = wallets, site = 'https://etherscan.io
           throw error;
         }
         const entries = changes.map(item => item.tags.length ? { ...item, address, version: 'saved' } : null);
+        const versions = entries.map(item => item?.version ?? null);
         window.state.records = window.state.records.filter(item =>
           item.address !== address || !changes.some(change => item.scope === change.scope)).concat(entries.filter(Boolean));
         window.state.stateRevision += 1;
         window.saveCompleted = true;
+        if (window.deferNotice) return { versions };
         if (changes.length > 1) {
           window.controller.updateState(structuredClone(window.state));
-          return {};
+          return { versions };
         }
         // The worker answers the save, then tells every page what changed —
         // including this one, which is how its own tags come to be repainted.
@@ -47,7 +49,7 @@ export async function start(page, { html = wallets, site = 'https://etherscan.io
         // A page that cannot place the record asks for the book, as it does
         // against the real worker.
         if (!window.controller.patch(announced)) window.controller.updateState(structuredClone(window.state));
-        return {};
+        return { versions };
       },
     });
   }, { site, records, framed });
