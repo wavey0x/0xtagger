@@ -483,16 +483,13 @@ test('a book can be renamed, and an empty name leaves the old one standing', asy
 });
 
 test('an interrupted write is checked before it is retried', async () => {
-  const { store, make, remote, calls, storage, saved } = harness();
+  const { store, make, remote, calls } = harness();
   await store.init();
   await store.add({ name: 'Team', storage: onServer });
   // The write reaches the server, and the worker stops before it hears the
   // answer: nothing locally knows that it landed.
   await write(store, ['Treasury']);
   const landed = remote()[0];
-  const book = store.state().activeBook;
-  // What the worker would have left behind: a write sent, its answer unheard.
-  await storage.set({ [`sync:${book}`]: { ...saved[`sync:${book}`], pending: true } });
   const resumed = make();
   await resumed.init();
   assert.deepEqual(resumed.state().records.map(entry => entry.tags[0]), ['Treasury']);
@@ -505,6 +502,44 @@ test('an interrupted write is checked before it is retried', async () => {
   assert.equal(remote()[0].version, landed.version, 'and nothing was written over it');
   assert.deepEqual(calls.filter(call => call.method).map(call => call.method), [],
     'it looked before it wrote, and then had nothing to write');
+});
+
+test('a confirmed edit and import reach every view even if settings become unwritable during the request', async () => {
+  const notices = [];
+  const { store, make, storage, intercept, remote } = harness({ notify: state => notices.push(state) });
+  await store.init();
+  await store.add({ storage: onServer });
+  notices.length = 0;
+  const set = storage.set;
+  intercept((_url, options) => {
+    if (options.method) storage.set = async () => { throw new Error('Settings unavailable'); };
+  });
+  await write(store, ['Confirmed']);
+  assert.deepEqual(notices.at(-1).records, remote());
+  storage.set = set;
+  await store.refresh();
+  const imported = { address: other, scope: 'global', tags: ['Also confirmed'] };
+  assert.deepEqual(await importRows(store, [imported]), { added: 1 });
+  assert.deepEqual(notices.at(-1).records, remote());
+  assert.deepEqual(store.state().records, remote());
+  const resumed = make();
+  await resumed.init();
+  assert.deepEqual(resumed.state().records, remote());
+});
+
+test('a retry that discovers read-only access publishes the new snapshot without sending the edit', async () => {
+  const notices = [];
+  const { store, intercept, calls } = harness({ notify: state => notices.push(state) });
+  await store.init();
+  await store.add({ storage: onServer });
+  intercept(() => { throw new TypeError('Offline'); });
+  await assert.rejects(write(store, ['Draft']));
+  const arrived = { address: other, scope: 'global', tags: ['From a colleague'], version: 'v2' };
+  intercept(() => response({ records: [arrived] }, 200, '"2"', 'reader'));
+  await assert.rejects(write(store, ['Draft']), /writer key/);
+  assert.deepEqual(notices.at(-1).records, [arrived]);
+  assert.equal(notices.at(-1).readOnly, true);
+  assert.equal(calls.filter(call => call.method).length, 1);
 });
 
 test('a view open before the worker restarted is not left behind by the book', async () => {
@@ -795,6 +830,11 @@ test('new records are announced even when recording sync metadata fails with the
   const resumed = make();
   await resumed.init();
   assert.deepEqual(resumed.state().records, [next], 'the announcement matches the persisted cache');
+  // The server was restored to its original state. Its old ETag now names
+  // different rows than the ones cached before the failed settings write.
+  intercept(null);
+  await resumed.refresh();
+  assert.deepEqual(resumed.state().records.map(item => item.tags), [['Shared']]);
 });
 
 test('a file carried into a book on a server travels in one request', async () => {

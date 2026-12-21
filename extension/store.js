@@ -26,8 +26,7 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
   let syncedAt = null;
   let error = null;
   let revision = 0;
-  // A write was sent to a server and its answer may never have been heard.
-  // Saved with the book's sync state, so it outlives the worker that sent it.
+  // A write may have landed without its answer reaching this worker.
   let needsRefresh = false;
   let came = null;
   // A book that could not be read is never saved over: the save would write
@@ -86,38 +85,46 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
     if (local) ({ revision } = await local.write(active, changes, options));
     else revision += 1;
   }
-  async function saveSync() {
-    if (remote && storage) await storage.set({ [syncKey(active)]: { mark, syncedAt, pending: needsRefresh } });
-  }
-
-  // A partial update cannot certify the rest of the snapshot. Invalidate its
-  // ETag before sending the write, including across worker restarts.
+  // Only a full snapshot can certify the cache. Retire its ETag before
+  // sending the first partial write. Even a worker that stops mid-request
+  // will read the book before retrying, with no settings write on success.
   async function beginWrite() {
+    if (storage && mark) await storage.set({ [syncKey(active)]: { syncedAt } });
     mark = null;
     needsRefresh = true;
-    await saveSync();
   }
 
-  // Refresh and recovery after an interrupted write use the same snapshot.
-  async function readBook() {
+  async function loadSnapshot() {
     const rebuild = remote && unreadable;
-    const answer = remote ? await remote.load(rebuild || needsRefresh ? null : mark) : await local.load(active);
+    const answer = remote ? await remote.load(rebuild ? null : mark) : await local.load(active);
     const changes = answer.records ? difference(records, answer.records) : [];
     if (rebuild || changes.length) {
       if (remote) await cacheChanges(changes, { replace: rebuild });
       else revision = answer.revision;
       records = answer.records;
     }
-    const updated = changes.length > 0 || error !== null || unreadable;
     if (remote) {
       mark = answer.mark;
       syncedAt = pulledAt = now();
       needsRefresh = false;
-      await saveSync();
+      if (storage) await storage.set({ [syncKey(active)]: { mark, syncedAt, revision } });
     }
     error = null;
     unreadable = false;
-    return updated;
+  }
+
+  // Recovery before a retry can also discover changes to other wallets
+  // or permissions. Publish them even if the edit itself cannot go ahead.
+  async function readBook() {
+    const held = records, previousError = error, wasReadOnly = remote?.readOnly;
+    try {
+      await loadSnapshot();
+    } catch (failure) {
+      error = failure.message;
+      throw failure;
+    } finally {
+      if (records !== held || error !== previousError || remote?.readOnly !== wasReadOnly) changed();
+    }
   }
 
   // A State request can arrive during any await. Keep the current book
@@ -133,7 +140,7 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
       // already contains the current records and permissions.
       const answer = await candidate.load();
       held = await local.write(id, answer.records, { replace: Boolean(entry(id)) });
-      sync = { mark: answer.mark, syncedAt: now(), pending: false };
+      sync = { mark: answer.mark, syncedAt: now(), revision: held.revision };
     } else {
       const [cache, settings] = await Promise.all([
         local.load(id).catch(failure => ({ records: [], revision, error: failure?.message || 'Could not read the book.' })),
@@ -156,9 +163,10 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
     revision = held.revision;
     error = held.error ?? null;
     unreadable = error !== null;
-    mark = typeof sync?.mark === 'string' ? sync.mark : null;
+    // A settings write can fail after IndexedDB commits newer rows.
+    mark = sync?.revision === revision && typeof sync.mark === 'string' ? sync.mark : null;
     syncedAt = sync?.syncedAt || null;
-    needsRefresh = Boolean(sync?.pending);
+    needsRefresh = Boolean(remote && !connect && !mark);
     pulledAt = connect ? syncedAt : 0;
   }
 
@@ -191,20 +199,12 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
     if (pull && pull.book === started) return pull.promise;
     const promise = serial(async () => {
       if (active !== started) return { syncedAt };
-      const held = records;
-      const wasReadOnly = remote?.readOnly;
       try {
-        const updated = await readBook();
-        if (!updated && remote?.readOnly === wasReadOnly) return { syncedAt };
+        await readBook();
       } catch (failure) {
         // The hosted UI must distinguish a refused sign-in from an outage.
         if (hostedBook && failure.status === 401) throw failure;
-        // A repeated failure is quiet unless records changed before a later
-        // step failed, such as recording the sync metadata.
-        if (error === failure.message && records === held && remote?.readOnly === wasReadOnly) return { syncedAt };
-        error = failure.message;
       }
-      changed();
       return { syncedAt };
     });
     pull = { book: started, promise };
@@ -316,10 +316,7 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
     return serial(async () => {
       if (book !== active) throw new Error('You switched address books. Review these names again.');
       if (unreadable) throw new Error('This address book could not be read, so nothing was added to it.');
-      if (remote && needsRefresh) {
-        await readBook();
-        changed();
-      }
+      if (remote && needsRefresh) await readBook();
       requireWriter();
       const index = indexBook(records);
       if (wanted.some(draft => alreadyNamed(index, draft))) {
@@ -335,18 +332,17 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
         } catch (failure) {
           if (failure.status === 401 || failure.status === 403) {
             needsRefresh = false;
-            await saveSync();
             changed();
           }
           throw failure;
         }
         await cacheChanges(saved);
         needsRefresh = false;
-        await saveSync();
       } else {
         ({ records: saved, revision } = await local.write(active, wanted));
       }
       records = records.concat(saved);
+      error = null;
       changed();
       return { added: wanted.length };
     });
@@ -380,11 +376,10 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
         if ((latest?.version || null) !== version) {
           // The book already holds what this draft asks for, so the interrupted
           // write landed. Nothing is in dispute; say so instead of asking.
-          if (matchesDraft(latest, content)) { changed(); return {}; }
+          if (matchesDraft(latest, content)) return {};
           const conflict = new Error('Saved elsewhere while you were editing.');
           conflict.current = latest;
           conflict.status = 409;
-          changed();
           throw conflict;
         }
       }
@@ -411,29 +406,27 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
           // A book kept here refused because the draft was old, not because the
           // copy is: only a server can have been written behind our back.
           const stale = told && (findRecord(records, address, scope)?.version ?? null) !== (current?.version ?? null);
-          needsRefresh = false;
           if (stale) {
             if (remote) await cacheChanges([current || erase(address, scope)]);
             records = replaceRecord(records, address, scope, current);
             changed({ address, scope, record: current });
           }
-          if (remote) await saveSync();
+          needsRefresh = false;
           // Whoever got there first wrote the very tags this draft carries, so
           // the book says what it was asked to say. A refused write that leaves
           // nothing to decide is a save, not a conflict.
           if (told && matchesDraft(current, content)) return {};
         } else if (failure.status && failure.status < 500) {
           needsRefresh = false;
-          if (remote) await saveSync();
           if (failure.status === 401 || failure.status === 403) changed();
         }
         throw failure;
       }
       records = replaceRecord(records, address, scope, saved);
+      const recovered = error !== null;
       error = null;
       needsRefresh = false;
-      await saveSync();
-      changed({ address, scope, record: saved });
+      changed(recovered ? null : { address, scope, record: saved });
       // The answer is that it is saved. What was saved reaches this view the
       // same way it reaches every other one, so the book travels once.
       return {};
