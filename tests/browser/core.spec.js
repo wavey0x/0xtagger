@@ -134,7 +134,7 @@ test('an arrow changes name priority only among tags on the same network', async
 });
 
 // Moving a page's only tag to another network never shows the address bare.
-test('moving the only tag to another network writes the new list first, so the page keeps its name', async ({ page }) => {
+test('moving the only tag to another network changes both lists together, so the page keeps its name', async ({ page }) => {
   await start(page, { records: [{ address, scope: 'global', tags: ['CRV'], version: 'one' }] });
   await expect(page.locator('#first')).toHaveAttribute('data-0xtagger-tag', 'CRV');
   await page.evaluate(() => {
@@ -147,7 +147,8 @@ test('moving the only tag to another network writes the new list first, so the p
   await page.getByRole('listbox', { name: 'Save for' }).getByRole('option', { name: /Ethereum/ }).click();
   await page.locator('body > header').click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  expect((await page.evaluate(() => window.saves)).map(save => [save.scope, save.tags])).toEqual([['eip155:1', ['CRV']], ['global', []]]);
+  expect(await page.evaluate(() => window.state.stateRevision)).toBe(2);
+  expect(await page.evaluate(() => window.state.records.map(item => [item.scope, item.tags]))).toEqual([['eip155:1', ['CRV']]]);
   expect(await page.evaluate(() => window.painted)).not.toContain(null);
   await expect(page.locator('#first')).toHaveAttribute('data-0xtagger-tag', 'CRV');
 });
@@ -334,7 +335,7 @@ test('the tag that opened the editor closes it, saving the draft; the close butt
   await input(page).fill('Kept by closing');
   await page.getByRole('button', { name: 'Save and close editor' }).click();
   await expect.poll(() => page.evaluate(() => window.closings)).toBe(1);
-  expect(await page.evaluate(() => window.saves.at(-1))).toMatchObject({ address, tags: ['Kept by closing', 'Operations'] });
+  expect(await page.evaluate(() => window.saves.at(-1))).toMatchObject({ address, changes: [{ tags: ['Kept by closing', 'Operations'] }] });
 });
 
 test('a click into another frame of the page counts as clicking away, whichever side the editor is on', async ({ page }) => {
@@ -365,7 +366,7 @@ test('a click into another frame of the page counts as clicking away, whichever 
   await inner.getByRole('textbox', { name: 'Tag 1', exact: true }).fill('Kept from the page');
   await page.locator('#outer').click();
   await expect(inner.getByRole('dialog')).toHaveCount(0);
-  expect(await frame.evaluate(() => window.saves)).toEqual([expect.objectContaining({ address, tags: ['Kept from the page', 'Operations'] })]);
+  expect(await frame.evaluate(() => window.saves)).toMatchObject([{ address, changes: [{ tags: ['Kept from the page', 'Operations'] }] }]);
 });
 
 test('Cancel shows only with unsaved changes and leaves without saving', async ({ page }) => {

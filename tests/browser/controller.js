@@ -22,23 +22,28 @@ export async function start(page, { html = wallets, site = 'https://etherscan.io
     window.reports = [];
     window.controller = await createPageController({ state: window.state, url: () => window.site, framed,
       report: value => window.reports.push(value),
-      save: async draft => {
-        window.saves.push(draft);
+      save: async ({ book, address, changes }) => {
+        window.saves.push(...changes.map(change => ({ book, address, ...change })));
         if (window.saveGate) await window.saveGate;
         if (window.saveError) {
           const error = new Error(window.saveError);
-          if (window.conflict) { error.status = 409; error.current = window.conflict; }
+          if (window.conflict) { error.status = 409; error.scope = window.conflict.scope; error.current = window.conflict; }
           throw error;
         }
-        const entry = draft.tags.length ? { ...draft, version: 'saved' } : null;
-        window.state.records = [...window.state.records.filter(item => item.address !== draft.address || item.scope !== draft.scope), ...(entry ? [entry] : [])];
+        const entries = changes.map(item => item.tags.length ? { ...item, address, version: 'saved' } : null);
+        window.state.records = window.state.records.filter(item =>
+          item.address !== address || !changes.some(change => item.scope === change.scope)).concat(entries.filter(Boolean));
         window.state.stateRevision += 1;
         window.saveCompleted = true;
+        if (changes.length > 1) {
+          window.controller.updateState(structuredClone(window.state));
+          return {};
+        }
         // The worker answers the save, then tells every page what changed —
         // including this one, which is how its own tags come to be repainted.
         const announced = { type: 'Updated', activeBook: window.state.activeBook,
           stateRevision: window.state.stateRevision, syncedAt: null,
-          change: { address: draft.address, scope: draft.scope, record: entry } };
+          change: { address, scope: changes[0].scope, record: entries[0] } };
         // A page that cannot place the record asks for the book, as it does
         // against the real worker.
         if (!window.controller.patch(announced)) window.controller.updateState(structuredClone(window.state));

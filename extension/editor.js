@@ -591,21 +591,22 @@ export function createEditor(container, { address, scope: opened, state, save, c
     if (descriptionDirty() && !known(opened).tags.length && !lists.get(opened)?.length) {
       throw new Error(`Add a tag for ${scopeName(opened)} before a description.`);
     }
-    // A tag moving to another network is written where it is going before it
-    // is taken from where it was, so the page never shows the address bare in
-    // between, and a save cut short leaves it in both lists rather than neither.
+    // A move is one transaction, including every list it leaves or joins.
     return [...lists].filter(([scope, tags]) => !sameTags(tags, known(scope).tags) || scope === opened && descriptionDirty())
-      .sort(([, one], [, two]) => (one.length ? 0 : 1) - (two.length ? 0 : 1))
-      .map(([scope, tags]) => ({ scope, tags,
-        ...(scope === opened && descriptionDirty() ? { description: normalizeDescription(description) } : {}) }));
+      .map(([scope, tags]) => ({
+        scope, tags: normalizeTags(tags), version: versionOf(scope),
+        // Only the site's unedited suggestion has a site origin.
+        source: prefill && !known(scope).version && tags[0] === prefill.name ? prefill.source : undefined,
+        ...(scope === opened && descriptionDirty() ? { description: normalizeDescription(description) } : {}),
+      }));
   }
   // The version a write must match. After our own write the book's answer is
   // the new version; until it arrives, the copy this view holds says it.
   function versionOf(scope) {
     const mine = seen.get(scope);
+    if (!mine?.ours) return mine?.version ?? null;
     const held = findRecord(activeState.records, address, scope);
-    if (mine?.ours && held && matchesDraft(held, mine)) return held.version;
-    return mine?.version ?? null;
+    return held && matchesDraft(held, mine) ? held.version : mine.version;
   }
   // What a successful save leaves: the saved lines are plain again, removed
   // ones are gone, and a new tag becomes a line with a fresh blank under it.
@@ -633,25 +634,21 @@ export function createEditor(container, { address, scope: opened, state, save, c
   async function commit(chosen, { next = false, leaving = false } = {}) {
     if (closed || activeState.readOnly || phase !== 'idle' || activeState.activeBook !== book || (!chosen.length && !descriptionDirty())) return;
     let writes;
-    try { writes = plan(chosen).map(entry => ({ ...entry, tags: normalizeTags(entry.tags) })); }
+    try { writes = plan(chosen); }
     catch (error) { get('.notice').textContent = error.message; queueMicrotask(onLayout); return; }
     retry = () => commit(chosen);
     const rows = chosen.map(item => rowOf(item)).filter(Boolean);
     phase = 'saving';
     for (const row of rows) row.classList.remove('refused');
     guard();
-    let at = null;
+    get('.conflict').hidden = true;
     try {
-      for (const entry of writes) {
-        at = entry.scope;
-        // A suggestion rewritten before it was ever saved is a name composed by
-        // hand, and carries no origin. The book keeps the origin of a record
-        // that already has one, so this only ever names a record being created.
-        const source = prefill && !known(entry.scope).version && entry.tags[0] === prefill.name ? prefill.source : undefined;
-        await save({ book, address, ...entry, version: versionOf(entry.scope), source });
-        seen.set(entry.scope, { ...known(entry.scope), ...entry, description: entry.tags.length ? entry.description ?? known(entry.scope).description ?? '' : '', version: versionOf(entry.scope), ours: true });
-      }
+      if (writes.length) await save({ book, address, changes: writes });
       if (closed) return;
+      for (const entry of writes) {
+        seen.set(entry.scope, { ...entry, ours: true, version: entry.tags.length ? entry.version : null,
+          description: entry.tags.length ? entry.description ?? known(entry.scope).description ?? '' : '' });
+      }
       if (writes.some(entry => entry.scope === opened)) description = known(opened).description || '';
       settle(chosen, writes);
       if (leaving) { finish(); return; }
@@ -679,8 +676,8 @@ export function createEditor(container, { address, scope: opened, state, save, c
       if (error.status !== 409) for (const row of rows) row.classList.add('refused');
       // A refusal only ever means the book now says something else for one
       // network. Show what it says and offer the two answers, each one click.
-      if (error.status === 409 && at) {
-        const scope = at;
+      if (error.status === 409 && error.scope && error.current !== undefined) {
+        const scope = error.scope;
         const theirs = { tags: error.current?.tags || [], version: error.current?.version || null, description: error.current?.description || '' };
         const box = get('.conflict');
         box.hidden = false;
@@ -760,9 +757,10 @@ export function createEditor(container, { address, scope: opened, state, save, c
       activeState = next;
       if (next.activeBook !== book) { guard(); return; }
       for (const [scope, mine] of seen) {
+        if (!mine.ours) continue;
         const held = findRecord(next.records, address, scope);
-        if (mine.ours && held && matchesDraft(held, mine)) seen.set(scope, { tags: held.tags, version: held.version, description: held.description || '' });
-        else if (mine.ours && !held && !mine.tags.length) seen.delete(scope);
+        if (held && matchesDraft(held, mine)) seen.set(scope, { tags: held.tags, version: held.version, description: held.description || '' });
+        else if (!held && !mine.tags.length) seen.delete(scope);
       }
       if (phase === 'idle' && !edited()) {
         const held = next.records.filter(item => item.address === address);

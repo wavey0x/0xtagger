@@ -219,7 +219,9 @@ async function handle(message, sender) {
   }
   if (!view && !page) throw new Error('This page is not enabled.');
   if (message.type === 'Save') {
-    if (!view && Object.hasOwn(message.draft || {}, 'description')) throw new Error('Open 0xtagger to edit descriptions.');
+    if (!view && message.draft?.changes?.some(item => Object.hasOwn(item, 'description'))) {
+      throw new Error('Open 0xtagger to edit descriptions.');
+    }
     return store.save(message.draft);
   }
   if (message.type === 'Resume') { store.sync().catch(() => {}); return {}; }
@@ -324,7 +326,7 @@ async function handle(message, sender) {
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message?.type === 'Updated') return false;
   handle(message || {}, sender).then(result => reply({ ok: true, result }), error =>
-    reply({ ok: false, error: error.message, status: error.status,
+    reply({ ok: false, error: error.message, status: error.status, scope: error.scope,
       current: trustedView(sender) ? error.current : pageRecord(error.current) }));
   return true;
 });

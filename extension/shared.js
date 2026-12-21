@@ -85,6 +85,7 @@ export async function rpc(message) {
   if (!response?.ok) {
     const error = new Error(response?.error || 'The extension could not respond. Try reopening this page.');
     error.status = response?.status;
+    error.scope = response?.scope;
     error.current = response?.current;
     throw error;
   }
@@ -247,6 +248,10 @@ export function matchesDraft(record, { tags, description }) {
 
 export function findRecord(records, address, scope) {
   return records.find(item => item.address === address && item.scope === scope) || null;
+}
+
+export function recordConflict(scope, current) {
+  return Object.assign(new Error('Saved elsewhere while you were editing.'), { status: 409, scope, current });
 }
 
 // Keep untouched records and their order across an edit. Open editors may

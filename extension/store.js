@@ -1,4 +1,4 @@
-import { alreadyNamed, difference, findRecord, indexBook, isLoopback, matchesDraft, normalizeAPI, normalizeDescription, normalizeTags, normalizeScope, normalizeSource, parseAddress, replaceRecord, validKey, validateImport } from './shared.js';
+import { alreadyNamed, difference, findRecord, indexBook, isLoopback, matchesDraft, normalizeAPI, normalizeDescription, normalizeTags, normalizeScope, normalizeSource, parseAddress, recordConflict, replaceRecord, validKey, validateImport } from './shared.js';
 import { createServerBook } from './stores/server.js';
 
 const MAX_NAME = 40;
@@ -353,82 +353,71 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
   }
 
   async function save(draft) {
-    if (draft.book !== active) throw new Error('You switched address books. Close this editor and try again.');
+    const { book } = draft;
+    if (book !== active) throw new Error('You switched address books. Close this editor and try again.');
     const address = parseAddress(draft.address);
     if (!address) throw new Error('Use a full Ethereum address.');
-    const scope = normalizeScope(draft.scope);
-    const tags = normalizeTags(draft.tags);
-    const description = draft.description === undefined ? undefined : normalizeDescription(draft.description);
-    const content = { tags, description };
-    const version = draft.version;
-    if (!(version === null || typeof version === 'string')) throw new Error('Refresh this record before saving.');
-    // Only ever an origin for a record being created; the book keeps the one a
-    // record already has, so an editor cannot rewrite where something came from.
-    const source = normalizeSource(draft.source);
-    const started = active;
+    if (!Array.isArray(draft.changes) || !draft.changes.length) throw new Error('Choose a network to save.');
+    const scopes = new Set();
+    const changes = draft.changes.map(item => {
+      const scope = normalizeScope(item.scope);
+      if (scopes.has(scope)) throw new Error('Save only one list per network.');
+      scopes.add(scope);
+      const tags = normalizeTags(item.tags);
+      const description = item.description === undefined ? undefined : normalizeDescription(item.description);
+      const version = item.version;
+      if (!(version === null || typeof version === 'string')) throw new Error('Refresh this record before saving.');
+      return { address, scope, tags, version, source: normalizeSource(item.source), description };
+    });
     return serial(async () => {
-      if (active !== started) throw new Error('You switched address books before this was saved. Try again.');
+      if (active !== book) throw new Error('You switched address books before this was saved. Try again.');
       if (unreadable) throw new Error('This address book could not be read, so nothing was saved over it.');
-      // A write that may already have landed is checked, never simply repeated.
       if (remote && needsRefresh) {
         await readBook();
-        const latest = findRecord(records, address, scope);
-        if ((latest?.version || null) !== version) {
-          // The book already holds what this draft asks for, so the interrupted
-          // write landed. Nothing is in dispute; say so instead of asking.
-          if (matchesDraft(latest, content)) return {};
-          const conflict = new Error('Saved elsewhere while you were editing.');
-          conflict.current = latest;
-          conflict.status = 409;
-          throw conflict;
+        // An interrupted move is confirmed only when both sides landed.
+        const current = new Map();
+        for (const record of records) if (record.address === address) current.set(record.scope, record);
+        if (changes.every(item => matchesDraft(current.get(item.scope), item))) return {};
+        for (const item of changes) {
+          const held = current.get(item.scope);
+          if ((held?.version ?? null) !== item.version) throw recordConflict(item.scope, held || null);
         }
       }
       requireWriter();
-      if (remote) await beginWrite();
       let saved;
       try {
         if (remote) {
-          [saved] = await remote.put([{ address, scope, tags, version, source, description }]);
-          await cacheChanges([saved || erase(address, scope)]);
+          await beginWrite();
+          saved = await remote.put(changes);
+          await cacheChanges(saved.map((record, i) => record || erase(address, changes[i].scope)));
         } else {
-          ({ record: saved, revision } = await local.save(started, { address, scope, tags, version, source, description }));
+          ({ records: saved, revision } = await local.save(book, changes));
         }
       } catch (failure) {
-        if (failure.status === 409) {
-          if (failure.current && (failure.current.address !== address || failure.current.scope !== scope)) {
-            throw new Error('A conflict came back for a different record. Refresh before trying again.');
-          }
-          // A refusal that names no record at all says only that this draft is
-          // out of date. It is not a report that the book is empty, so there is
-          // nothing to copy over the saved one and nothing to settle below.
-          const told = failure.current !== undefined;
-          const current = failure.current ?? null;
-          // A book kept here refused because the draft was old, not because the
-          // copy is: only a server can have been written behind our back.
-          const stale = told && (findRecord(records, address, scope)?.version ?? null) !== (current?.version ?? null);
-          if (stale) {
-            if (remote) await cacheChanges([current || erase(address, scope)]);
+        const { status, scope, current } = failure;
+        // A refusal without a current record says nothing about the cache.
+        // An explicit null, however, reports a deletion on this network.
+        if (status === 409 && current !== undefined) {
+          if (remote && (findRecord(records, address, scope)?.version ?? null) !== (current?.version ?? null)) {
+            await cacheChanges([current || erase(address, scope)]);
             records = replaceRecord(records, address, scope, current);
             changed({ address, scope, record: current });
           }
           needsRefresh = false;
-          // Whoever got there first wrote the very tags this draft carries, so
-          // the book says what it was asked to say. A refused write that leaves
-          // nothing to decide is a save, not a conflict.
-          if (told && matchesDraft(current, content)) return {};
-        } else if (failure.status && failure.status < 500) {
+          if (changes.length === 1 && matchesDraft(current, changes[0])) return {};
+        } else if (status && status !== 409 && status < 500) {
           needsRefresh = false;
-          if (failure.status === 401 || failure.status === 403) changed();
+          if (status === 401 || status === 403) changed();
         }
         throw failure;
       }
-      records = replaceRecord(records, address, scope, saved);
+      const change = changes.length === 1 ? { address, scope: changes[0].scope, record: saved[0] } : null;
+      if (change) records = replaceRecord(records, address, change.scope, change.record);
+      else records = records.filter(item => item.address !== address || !scopes.has(item.scope)).concat(saved.filter(Boolean));
       const recovered = error !== null;
       error = null;
       needsRefresh = false;
-      changed(recovered ? null : { address, scope, record: saved });
-      // The answer is that it is saved. What was saved reaches this view the
-      // same way it reaches every other one, so the book travels once.
+      changed(recovered ? null : change);
       return {};
     });
   }

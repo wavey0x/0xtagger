@@ -665,7 +665,7 @@ test('popup finder searches, copies and adds an address in a chosen scope', asyn
     const addGlobal = await popup.evaluate(async at => {
       const state = (await chrome.runtime.sendMessage({ type: 'State' })).result.state;
       return chrome.runtime.sendMessage({ type: 'Save', draft: {
-        book: state.activeBook, address: at, scope: 'global', tags: ['Everywhere', 'Universal'], version: null,
+        book: state.activeBook, address: at, changes: [{ scope: 'global', tags: ['Everywhere', 'Universal'], version: null }],
       } });
     }, address);
     expect(addGlobal.ok, addGlobal.error).toBe(true);
@@ -725,8 +725,8 @@ test('popup finder searches, copies and adds an address in a chosen scope', asyn
     const unrelated = await popup.evaluate(async () => {
       const state = (await chrome.runtime.sendMessage({ type: 'State' })).result.state;
       return chrome.runtime.sendMessage({ type: 'Save', draft: {
-        book: state.activeBook, address: '0x' + 'ab'.repeat(20), scope: 'global',
-        tags: ['Ops expenses', 'Ops'], version: null } });
+        book: state.activeBook, address: '0x' + 'ab'.repeat(20),
+        changes: [{ scope: 'global', tags: ['Ops expenses', 'Ops'], version: null }] } });
     });
     expect(unrelated.ok, unrelated.error).toBe(true);
     await expect(chainField).toBeFocused();
@@ -746,7 +746,7 @@ test('popup finder searches, copies and adds an address in a chosen scope', asyn
       for (let index = 0; index < 6; index += 1) {
         const at = '0x' + String(index).repeat(40);
         const done = await chrome.runtime.sendMessage({ type: 'Save', draft: {
-          book: state.activeBook, address: at, scope: 'global', tags: [`Vault ${index}`], version: null } });
+          book: state.activeBook, address: at, changes: [{ scope: 'global', tags: [`Vault ${index}`], version: null }] } });
         if (!done.ok) return done;
       }
       return { ok: true };
@@ -818,7 +818,7 @@ test('installed extension: a file is reviewed before it lands, and a page cannot
     await book.evaluate(async at => {
       await chrome.runtime.sendMessage({ type: 'Save',
         draft: { book: (await chrome.runtime.sendMessage({ type: 'State' })).result.state.activeBook,
-          address: at, scope: 'global', tags: ['Treasury'], version: null } });
+          address: at, changes: [{ scope: 'global', tags: ['Treasury'], version: null }] } });
     }, address);
     await expect(book.locator('#results tr')).toHaveCount(1);
 
@@ -1098,7 +1098,7 @@ test('site access stays separate from live wallet matches and the active book', 
     await popup.evaluate(async address => {
       const { result } = await chrome.runtime.sendMessage({ type: 'State' });
       await chrome.runtime.sendMessage({ type: 'Save', draft: {
-        address, book: result.state.activeBook, scope: 'global', tags: ['Treasury'], version: null,
+        address, book: result.state.activeBook, changes: [{ scope: 'global', tags: ['Treasury'], version: null }],
       } });
     }, address);
     await expect(status).toHaveText('1 of 2 wallets tagged');
@@ -1135,7 +1135,7 @@ test('an enabled tab that missed registration recovers without blocking popup se
     await popup.evaluate(async address => {
       const { result } = await chrome.runtime.sendMessage({ type: 'State' });
       await chrome.runtime.sendMessage({ type: 'Save', draft: {
-        address, book: result.state.activeBook, scope: 'global', tags: ['Saved wallet'], version: null,
+        address, book: result.state.activeBook, changes: [{ scope: 'global', tags: ['Saved wallet'], version: null }],
       } });
     }, address);
     await popup.locator('#site-toggle').click();
@@ -1259,9 +1259,10 @@ test('installed extension: descriptions stay in trusted views through reads, upd
     const rpc = message => book.evaluate(message => chrome.runtime.sendMessage(message), message);
     const state = async () => (await rpc({ type: 'State' })).result.state;
     const active = (await state()).activeBook;
-    const draft = { book: active, address, scope: 'global', tags: ['Investigated wallet'], version: null,
+    const save = (...changes) => ({ type: 'Save', draft: { book: active, address, changes } });
+    const draft = { scope: 'global', tags: ['Investigated wallet'], version: null,
       description: 'Private research context' };
-    expect((await rpc({ type: 'Save', draft })).ok).toBe(true);
+    expect((await rpc(save(draft))).ok).toBe(true);
     const first = (await state()).records[0];
     const website = await context.newPage();
     await website.goto('http://127.0.0.1:8719/tests/fixtures/generic.html');
@@ -1278,21 +1279,23 @@ test('installed extension: descriptions stay in trusted views through reads, upd
     expect(read.result.state).not.toHaveProperty('books');
     expect(read.result.state).not.toHaveProperty('cameFrom');
     expect(read.result.state.records[0]).not.toHaveProperty('description');
-    const rejected = await fromPage({ type: 'Save', draft: { ...draft, version: first.version, description: 'Replace private context' } });
+    const rejected = await fromPage(save({ scope: 'eip155:1', tags: ['New name'], version: null },
+      { ...draft, version: first.version, description: 'Replace private context' }));
     expect(rejected.ok).toBe(false);
+    expect((await state()).records).toHaveLength(1);
     expect((await state()).records[0].description).toBe('Private research context');
     await worker.evaluate(tabId => chrome.scripting.executeScript({ target: { tabId }, func: () => {
       globalThis.descriptionMessages = [];
       chrome.runtime.onMessage.addListener(message => { if (message.type === 'Updated') globalThis.descriptionMessages.push(message); });
     } }), tab.id);
     const { description, ...tagOnly } = draft;
-    expect((await fromPage({ type: 'Save', draft: { ...tagOnly, version: first.version, tags: ['Renamed wallet'] } })).ok).toBe(true);
+    expect((await fromPage(save({ ...tagOnly, version: first.version, tags: ['Renamed wallet'] }))).ok).toBe(true);
     const renamed = (await state()).records[0];
     expect(renamed.description).toBe('Private research context');
-    expect((await rpc({ type: 'Save', draft: { ...draft, tags: renamed.tags, version: renamed.version,
-      description: 'Revised private context' } })).ok).toBe(true);
+    expect((await rpc(save({ ...draft, tags: renamed.tags, version: renamed.version,
+      description: 'Revised private context' }))).ok).toBe(true);
     expect((await rpc({ type: 'RenameBook', book: active, name: 'Research' })).ok).toBe(true);
-    const conflict = await fromPage({ type: 'Save', draft: { ...tagOnly, version: first.version, tags: ['Stale name'] } });
+    const conflict = await fromPage(save({ ...tagOnly, version: first.version, tags: ['Stale name'] }));
     expect(conflict.status).toBe(409);
     expect(conflict.current.tags).toEqual(['Renamed wallet']);
     expect(conflict.current).not.toHaveProperty('description');

@@ -1,4 +1,4 @@
-import { validateRecord, validateSnapshot } from './shared.js';
+import { recordConflict, validateRecord, validateSnapshot } from './shared.js';
 
 // Where books are kept. Every record of every book lives in one store, keyed by
 // the book it belongs to, so a book is a range: it loads, copies and deletes as
@@ -76,26 +76,20 @@ export function createRecords({ indexedDB: factory = globalThis.indexedDB, keyRa
       const [held, revision] = await Promise.all([wrap(records.getAll(book(id))), standing(meta)]);
       return { records: validateSnapshot({ records: held }), revision };
     },
-    // One tag list, against the version it was read at. The check and the write are
-    // the same transaction, so nothing can land between them.
-    async save(id, { address, scope, tags, version, source, description }) {
+    // Check every network in the same transaction before moving any names.
+    async save(id, changes) {
       const [records, meta, transaction] = await begin();
-      const held = await wrap(records.get([id, scope, address]));
-      const existing = held ? validateRecord(held) : null;
-      if ((existing?.version ?? null) !== version) {
-        transaction.abort();
-        const conflict = new Error('Saved elsewhere while you were editing.');
-        conflict.status = 409;
-        conflict.current = existing;
-        throw conflict;
-      }
-      // Where a record came from is settled when it is created. A later save
-      // changes its tags, never the history of how it got here.
-      const saved = store(records, id, { address, scope, tags,
-        source: existing ? existing.source : source, description: description ?? existing?.description });
+      const held = await Promise.all(changes.map(({ scope, address }) => wrap(records.get([id, scope, address]))));
+      const wanted = changes.map(({ address, scope, tags, version, source, description }, index) => {
+        const existing = held[index] ? validateRecord(held[index]) : null;
+        if ((existing?.version ?? null) !== version) throw recordConflict(scope, existing);
+        return { address, scope, tags, source: existing ? existing.source : source,
+          description: description ?? existing?.description };
+      });
+      const saved = wanted.map(record => store(records, id, record));
       const revision = await bumped(meta);
       await settled(transaction);
-      return { record: saved, revision };
+      return { records: saved, revision };
     },
     // Many at once: a file carried in, a book copied, or the handful of records
     // a sync found changed. One transaction, so a book is never half written.

@@ -88,8 +88,8 @@ function harness({ remote = [], notify = () => {} } = {}) {
     remote: () => book, intercept: value => { intercept = value; } };
 }
 const importRows = (store, rows) => store.merge(rows, store.state().activeBook);
-const write = (store, tags, { book = store.state().activeBook, at = address, version = null, source } = {}) =>
-  store.save({ book, address: at, scope: 'global', tags, version, source });
+const write = (store, tags, { book = store.state().activeBook, at = address, version = null, ...extra } = {}) =>
+  store.save({ book, address: at, changes: [{ scope: 'global', tags, version, ...extra }] });
 
 test('a book exists before anything is set up, and tagging needs no connection', async () => {
   const { store, saved } = harness();
@@ -615,6 +615,42 @@ test('a refused save writes nothing at all', async () => {
   assert.equal(store.state().stateRevision, settled, 'the record and the count moved together, or not at all');
   assert.deepEqual(store.state().records.map(entry => entry.tags[0]), ['First']);
 });
+
+for (const kind of ['device', 'server']) {
+  test(`${kind} moves all tags for a wallet together or leaves every network intact`, async () => {
+    const notices = [];
+    const { store, make, calls } = harness({ notify: state => notices.push(state) });
+    await store.init();
+    if (kind === 'server') await store.add({ storage: onServer });
+    const book = store.state().activeBook;
+    await write(store, ['Treasury', 'Operations'], { description: 'All networks', source: 'agent' });
+    await write(store, ['Base'], { scope: 'eip155:8453', source: 'safe:page' });
+    const before = store.state();
+    const changes = [
+      { scope: 'global', tags: ['Treasury'], version: before.records[0].version },
+      { scope: 'eip155:8453', tags: ['Base', 'Operations'], version: 'stale' },
+    ];
+    notices.length = 0;
+    await assert.rejects(store.save({ book, address, changes }), { status: 409, scope: 'eip155:8453' });
+    assert.deepEqual(store.state().records, before.records);
+    assert.equal(store.state().stateRevision, before.stateRevision);
+    await assert.rejects(store.save({ book, address, changes: [changes[0], changes[0]] }), /network/);
+    assert.equal(notices.length, 0);
+    calls.length = 0;
+    changes[1].version = before.records[1].version;
+    await store.save({ book, address, changes });
+    assert.equal(calls.length, kind === 'server' ? 1 : 0);
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].stateRevision, before.stateRevision + 1);
+    const resumed = make();
+    await resumed.init();
+    const saved = resumed.state().records;
+    assert.deepEqual(saved.find(item => item.scope === 'global').tags, ['Treasury']);
+    assert.equal(saved.find(item => item.scope === 'global').description, 'All networks');
+    assert.deepEqual(saved.find(item => item.scope === 'eip155:8453').tags, ['Base', 'Operations']);
+    assert.equal(saved.find(item => item.scope === 'eip155:8453').source, 'safe:page');
+  });
+}
 
 test('a book is read back whole, and removing another one leaves it alone', async () => {
   const { store, make } = harness();
@@ -1296,8 +1332,8 @@ for (const kind of ['device', 'server']) {
     const { store } = fixture;
     await store.init();
     if (kind === 'server') await store.add({ storage: onServer });
-    const save = (extra = {}) => store.save({ book: store.state().activeBook, address, scope: 'global',
-      tags: ['Research wallet'], version: store.state().records[0]?.version || null, ...extra });
+    const save = (extra = {}) => write(store, ['Research wallet'], {
+      version: store.state().records[0]?.version || null, ...extra });
     await save({ description: '  Funding link\nAttribution tentative.  ', source: 'agent' });
     let held = store.state().records[0];
     assert.equal(held.description, 'Funding link\nAttribution tentative.');
@@ -1326,8 +1362,7 @@ for (const kind of ['device', 'server']) {
 test('descriptions round-trip through exports, imports and book copies; existing records stay intact', async () => {
   const { store } = harness();
   await store.init();
-  await store.save({ book: store.state().activeBook, address, scope: 'global', tags: ['Wallet'],
-    version: null, description: 'Useful context', source: 'agent' });
+  await write(store, ['Wallet'], { description: 'Useful context', source: 'agent' });
   const first = store.state().activeBook;
   const exported = readBookFile(writeBookFile(store.state().records)).records;
   const second = harness().store;
@@ -1348,11 +1383,10 @@ test('descriptions round-trip through exports, imports and book copies; existing
 test('matching tags cannot hide a conflicting description change', async () => {
   const { store } = harness();
   await store.init();
-  const draft = { book: store.state().activeBook, address, scope: 'global', tags: ['Wallet'], version: null };
-  await store.save({ ...draft, description: 'First' });
+  await write(store, ['Wallet'], { description: 'First' });
   const version = store.state().records[0].version;
-  await store.save({ ...draft, version, description: 'Saved elsewhere' });
-  await assert.rejects(store.save({ ...draft, version, description: 'My stale draft' }), { status: 409 });
+  await write(store, ['Wallet'], { version, description: 'Saved elsewhere' });
+  await assert.rejects(write(store, ['Wallet'], { version, description: 'My stale draft' }), { status: 409 });
   assert.equal(store.state().records[0].description, 'Saved elsewhere');
 });
 
@@ -1361,16 +1395,15 @@ test('an interrupted description write is confirmed by its description, not matc
   const { store } = fixture;
   await store.init();
   await store.add({ storage: onServer });
-  const draft = { book: store.state().activeBook, address, scope: 'global', tags: ['Wallet'], version: null };
-  await store.save({ ...draft, description: 'Original' });
-  draft.version = store.state().records[0].version;
+  await write(store, ['Wallet'], { description: 'Original' });
+  const version = store.state().records[0].version;
   fixture.intercept((url, options) => {
     if (options.method === 'PUT') throw new Error('Never reached server');
   });
-  await assert.rejects(store.save({ ...draft, description: 'Intended' }));
+  await assert.rejects(write(store, ['Wallet'], { version, description: 'Intended' }));
   fixture.intercept(null);
   fixture.remote()[0] = { ...fixture.remote()[0], description: 'Another edit', version: 'other' };
-  await assert.rejects(store.save({ ...draft, description: 'Intended' }), { status: 409 });
+  await assert.rejects(write(store, ['Wallet'], { version, description: 'Intended' }), { status: 409 });
   assert.equal(store.state().records[0].description, 'Another edit');
 });
 
