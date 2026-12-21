@@ -407,10 +407,12 @@ def additions_from(values, scope: str) -> list[dict]:
             sys.exit(f"{PROG}: a batch carries at most {MAX_CHANGES} addresses")
         if len(tags) > MAX_TAGS:
             sys.exit(f"{PROG}: {address} has more than {MAX_TAGS} tags in one batch")
-    return [
-        {"address": address, "scope": scope, "tags": list(tags.values()), "source": SOURCE}
-        for address, tags in held.items()
-    ]
+    # Release each address's folded names as its request row is built.
+    additions = []
+    for address in list(held):
+        names = list(held.pop(address).values())
+        additions.append({"address": address, "scope": scope, "tags": names, "source": SOURCE})
+    return additions
 
 
 def accounts_for(tags, new, present):
