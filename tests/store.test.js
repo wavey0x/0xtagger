@@ -33,7 +33,6 @@ function harness({ remote = [], notify = () => {} } = {}) {
       return Object.fromEntries(wanted.filter(key => key in all).map(key => [key, all[key]]));
     },
     set: async entries => { writes.push(...Object.keys(entries)); Object.assign(saved, structuredClone(entries)); },
-    remove: async keys => { for (const key of [].concat(keys)) delete saved[key]; },
   };
   let revision = 0;
   const held = (address, scope) => book.find(item => item.address === address && item.scope === scope) || null;
@@ -185,9 +184,19 @@ for (const operation of ['write', 'save']) {
     const first = { address, scope: 'global', tags: ['First'], version: null };
     // IndexedDB rejects an uncloneable value synchronously, after the first put was queued.
     await assert.rejects(local[operation]('book', [first, { ...first, scope: 'eip155:1', tags: [() => {}] }]));
-    assert.deepEqual(await local.load('book'), { records: [], revision: 0 });
+    assert.deepEqual(await local.load('book'), { records: [], revision: 0, sync: undefined });
   });
 }
+
+test('a failed sync marker rolls back the full replacement, including its revision', async () => {
+  const local = createRecords({ indexedDB: new IDBFactory(), keyRange: FakeKeyRange });
+  const record = { address, scope: 'global', tags: ['Before'], version: 'old' };
+  const before = await local.write('book', [record], { sync: { mark: '"old"', syncedAt: 1 } });
+  await assert.rejects(local.write('book', [{ ...record, address: other }], {
+    replace: true, sync: { mark: () => {} },
+  }));
+  assert.deepEqual(await local.load('book'), before);
+});
 
 test('connecting a server from an unreadable book opens one that can be saved to', async () => {
   const { store, make, corrupt } = harness();
@@ -257,9 +266,9 @@ test('a view opening mid-switch cannot see the old records under the new book', 
   await store.use(device);
 
   const before = store.state();
-  const get = storage.get;
+  const set = storage.set;
   let during;
-  storage.get = keys => { during = store.state(); return get(keys); };
+  storage.set = entries => { during = store.state(); return set(entries); };
   await store.use(book);
   assert.deepEqual(during, before);
   assert.equal(store.state().activeBook, book);
@@ -287,6 +296,25 @@ test('failed settings writes leave the active book and saved names intact, even 
   await restarted.init();
   assert.equal(restarted.state().activeBook, book);
   assert.deepEqual(restarted.state().records, before.records);
+});
+
+test('a failed key replacement leaves the previous key and its cached records together', async () => {
+  const old = { address, scope: 'global', tags: ['Previous'], version: 'old' };
+  const { store, make, saved, storage, remote } = harness({ remote: [old] });
+  await store.init();
+  await store.add({ storage: onServer });
+  remote().splice(0, 1, { ...old, tags: ['Replacement'], version: 'new' });
+  const replacement = { storage: { ...onServer, token: 'R'.repeat(43) } };
+  const full = make({ write: async () => { throw new Error('Disk full'); } });
+  await full.init();
+  await assert.rejects(full.add(replacement), /Disk full/);
+  assert.equal(saved.books.at(-1).storage.token, token);
+  storage.set = async () => { throw new Error('Settings unavailable'); };
+  await assert.rejects(store.add(replacement), /Settings unavailable/);
+  const resumed = make();
+  await resumed.init();
+  assert.equal(saved.books.at(-1).storage.token, token);
+  assert.deepEqual(resumed.state().records, [old]);
 });
 
 test('reopening an existing server respects a later request to switch books', async () => {
@@ -803,6 +831,18 @@ test('a sync that learns nothing costs nothing, and a book kept here is never as
   assert.deepEqual(remote().map(entry => entry.tags[0]), ['Shared']);
 });
 
+test('writing another book leaves a complete server copy eligible for a conditional read', async () => {
+  const { store, calls } = harness({ remote: [{ address, scope: 'global', tags: ['Shared'], version: 'one' }] });
+  await store.init();
+  const device = store.state().activeBook;
+  const { book } = await store.add({ storage: onServer });
+  await store.use(device);
+  await write(store, ['Local']);
+  await store.use(book);
+  await store.sync();
+  assert.equal(calls.at(-1).headers['If-None-Match'], '"0"');
+});
+
 test('a book that did change is sent once, and every view hears about it', async () => {
   const { store, intercept } = harness({ remote: [{ address, scope: 'global', tags: ['Shared'], version: 'one' }] });
   await store.init();
@@ -863,30 +903,25 @@ test('repeated read failures stay quiet, and an unchanged response announces rec
   assert.equal(notices.length, 3, 'an ordinary unchanged read remains quiet');
 });
 
-test('new records are announced even when recording sync metadata fails with the same error', async () => {
+test('a server refresh updates records and their ETag without writing connection settings', async () => {
   const notices = [];
   const { store, storage, intercept, make } = harness({ notify: state => notices.push(state),
     remote: [{ address, scope: 'global', tags: ['Shared'], version: 'one' }] });
   await store.init();
   await store.add({ name: 'Team', storage: onServer });
   notices.length = 0;
-  storage.set = async () => { throw new Error('Sync metadata could not be saved.'); };
-  let next = { address, scope: 'global', tags: ['First change'], version: 'two' };
+  storage.set = async () => { throw new Error('Settings unavailable'); };
+  const next = { address, scope: 'global', tags: ['Change'], version: 'two' };
   intercept(() => response({ records: [next] }, 200, '"9"'));
   await store.refresh();
   assert.equal(notices.length, 1);
-  next = { ...next, tags: ['Second change'], version: 'three' };
-  await store.refresh();
-  assert.equal(notices.length, 2, 'equal errors must not hide different records');
-  assert.equal(notices[1].error, notices[0].error);
-  assert.deepEqual(notices[1].records, [next]);
-  await store.refresh();
-  assert.equal(notices.length, 2, 'once both records and error agree, it is quiet');
+  assert.equal(notices[0].error, null);
+  assert.deepEqual(notices[0].records, [next]);
   const resumed = make();
   await resumed.init();
   assert.deepEqual(resumed.state().records, [next], 'the announcement matches the persisted cache');
-  // The server was restored to its original state. Its old ETag now names
-  // different rows than the ones cached before the failed settings write.
+  // The server was restored to its original state. The old ETag must
+  // not certify the replacement rows after a restart.
   intercept(null);
   await resumed.refresh();
   assert.deepEqual(resumed.state().records.map(item => item.tags), [['Shared']]);

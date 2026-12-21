@@ -2,7 +2,6 @@ import { alreadyNamed, difference, editWallet, findRecord, indexBook, isLoopback
 import { createServerBook } from './stores/server.js';
 
 const MAX_NAME = 40;
-const syncKey = id => `sync:${id}`;
 // How recently a book kept elsewhere has to have been asked about before asking
 // again is worth the round trip. Opening five tabs is not five syncs.
 const PULL_FLOOR = 60000;
@@ -85,13 +84,13 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
   // Hosted views keep their snapshot in this tab. The extension also mirrors it to disk.
   async function cacheChanges(changes, options) {
     if (local) ({ revision } = await local.write(active, changes, options));
-    else revision += 1;
+    else if (changes.length) revision += 1;
   }
   // Only a full snapshot can certify the cache. Retire its ETag before
   // sending the first partial write. Even a worker that stops mid-request
   // will read the book before retrying, with no settings write on success.
   async function beginWrite() {
-    if (storage && mark) await storage.set({ [syncKey(active)]: { syncedAt } });
+    if (local && mark) await local.write(active, [], { sync: { syncedAt } });
     mark = null;
     needsRefresh = true;
   }
@@ -100,17 +99,14 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
     const rebuild = remote && unreadable;
     const answer = remote ? await remote.load(rebuild ? null : mark) : await local.load(active);
     const changes = answer.records ? difference(records, answer.records) : [];
-    if (rebuild || changes.length) {
-      if (remote) await cacheChanges(changes, { replace: rebuild });
-      else revision = answer.revision;
-      records = answer.records;
-    }
     if (remote) {
-      mark = answer.mark;
-      syncedAt = pulledAt = now();
+      const sync = { mark: answer.mark, syncedAt: now() };
+      await cacheChanges(changes, { replace: rebuild, sync });
+      mark = sync.mark;
+      syncedAt = pulledAt = sync.syncedAt;
       needsRefresh = false;
-      if (storage) await storage.set({ [syncKey(active)]: { mark, syncedAt, revision } });
-    }
+    } else revision = answer.revision;
+    if (rebuild || changes.length) records = answer.records;
     error = null;
     unreadable = false;
   }
@@ -135,26 +131,24 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
     if (!item) throw new Error('That address book is gone.');
     const { id } = item;
     const candidate = server(item);
-    const key = syncKey(id);
-    let held, sync;
-    if (connect) {
-      // Verify a new or replacement key before saving it. This response
-      // already contains the current records and permissions.
-      const answer = await candidate.load();
-      held = await local.write(id, answer.records, { replace: Boolean(entry(id)) });
-      sync = { mark: answer.mark, syncedAt: now(), revision: held.revision };
-    } else {
-      const [cache, settings] = await Promise.all([
-        local.load(id).catch(failure => ({ records: [], revision, error: failure?.message || 'Could not read the book.' })),
-        candidate && storage.get(key),
-      ]);
-      held = cache;
-      sync = settings?.[key];
-    }
+    // Verify a replacement key before saving it. Don't overwrite its
+    // predecessor's cache until the settings write succeeds.
+    const answer = connect && await candidate.load();
     if (nextBooks !== books || id !== active) {
-      const settings = { books: nextBooks, activeBook: id };
-      if (connect) settings[key] = sync;
-      await storage.set(settings);
+      await storage.set({ books: nextBooks, activeBook: id });
+    }
+    let held;
+    if (answer) {
+      try {
+        held = await local.write(id, answer.records, {
+          replace: Boolean(entry(id)), sync: { mark: answer.mark, syncedAt: now() },
+        });
+      } catch (failure) {
+        await storage.set({ books, activeBook: active });
+        throw failure;
+      }
+    } else {
+      held = await local.load(id).catch(failure => ({ records: [], revision, error: failure?.message || 'Could not read the book.' }));
     }
 
     if (id !== active) came = active ? { id: active, count: records.length } : null;
@@ -165,9 +159,8 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
     revision = held.revision;
     error = held.error ?? null;
     unreadable = error !== null;
-    // A settings write can fail after IndexedDB commits newer rows.
-    mark = sync?.revision === revision && typeof sync.mark === 'string' ? sync.mark : null;
-    syncedAt = sync?.syncedAt || null;
+    mark = typeof held.sync?.mark === 'string' ? held.sync.mark : null;
+    syncedAt = held.sync?.syncedAt || null;
     needsRefresh = Boolean(remote && !connect && !mark);
     pulledAt = connect ? syncedAt : 0;
   }
@@ -306,7 +299,6 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
       } finally {
         changed();
       }
-      if (item.storage.kind === 'server') await storage.remove([syncKey(id)]);
       return {};
     });
   }

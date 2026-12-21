@@ -14,6 +14,7 @@ const NAME = '0xtagger';
 const RECORDS = 'records';
 const META = 'meta';
 const REVISION = 'revision';
+const syncKey = id => `sync:${id}`;
 
 const wrap = request => new Promise((resolve, reject) => {
   request.onsuccess = () => resolve(request.result);
@@ -69,13 +70,17 @@ export function createRecords({ indexedDB: factory = globalThis.indexedDB, keyRa
     return saved;
   }
 
-  async function commit(transaction, id, wanted, replace = false) {
+  async function commit(transaction, id, wanted, { replace = false, sync } = {}) {
     const records = transaction.objectStore(RECORDS);
     const meta = transaction.objectStore(META);
     let saved;
     try {
       if (replace) records.delete(book(id));
       saved = wanted.map(record => store(records, id, record));
+      // Only this book's complete snapshot can carry its ETag. A failed
+      // transaction must leave the old rows and their ETag together.
+      if (sync) meta.put({ key: syncKey(id), value: sync });
+      else if (replace) meta.delete(syncKey(id));
     } catch (error) {
       // Synchronous errors (e.g. structured cloning) don't abort queued puts.
       transaction.abort();
@@ -83,16 +88,17 @@ export function createRecords({ indexedDB: factory = globalThis.indexedDB, keyRa
     }
     const revision = replace || wanted.length ? await bumped(meta) : await standing(meta);
     await settled(transaction);
-    return { records: saved, revision };
+    return { records: saved, revision, sync };
   }
 
   return {
     async load(id) {
       const transaction = await begin('readonly');
-      const [held, revision] = await Promise.all([
-        wrap(transaction.objectStore(RECORDS).getAll(book(id))), standing(transaction.objectStore(META)),
+      const meta = transaction.objectStore(META);
+      const [held, revision, sync] = await Promise.all([
+        wrap(transaction.objectStore(RECORDS).getAll(book(id))), standing(meta), wrap(meta.get(syncKey(id))),
       ]);
-      return { records: validateSnapshot({ records: held }), revision };
+      return { records: validateSnapshot({ records: held }), revision, sync: sync?.value };
     },
     // Check every network in the same transaction before moving any names.
     async save(id, changes) {
@@ -109,8 +115,8 @@ export function createRecords({ indexedDB: factory = globalThis.indexedDB, keyRa
     },
     // Copies and imports bring their own sources. Server snapshots also
     // carry their versions, so the next edit can use them for conflict checks.
-    async write(id, wanted, { replace = false } = {}) {
-      return commit(await begin(), id, wanted, replace);
+    async write(id, wanted, options) {
+      return commit(await begin(), id, wanted, options);
     },
   };
 }
