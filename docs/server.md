@@ -129,6 +129,6 @@ This project is in development. Keep the server and extension on the same revisi
 
 ## Sync behavior
 
-The extension requests a snapshot at startup, when opening a popup or editor, when switching books and when an enabled page returns to the front. Automatic requests for the active book are limited to one per minute, with a five-minute backstop. Use **Sync address book** to check immediately. An unchanged book needs no new download.
+The extension requests a snapshot at startup, when opening a popup or editor, when switching books and when an enabled page returns to the front. Automatic checks normally run at most once per minute, with a five-minute backstop. If a save loses its reply, the next check reads the book immediately. Use **Sync address book** to check manually. An unchanged book with a valid ETag needs no new download.
 
 Failed pulls keep the previous copy. Only explicit saves, imports and copies change a book. A conflict preserves the draft. A confirmed import is one atomic request with a limit of 5,000 changes.

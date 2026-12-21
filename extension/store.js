@@ -226,7 +226,7 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
   // page coming back to the front, an editor opening. Five tabs waking at once
   // is one pull, not five.
   function sync() {
-    if (pulledAt && now() - pulledAt < PULL_FLOOR && !unreadable) return Promise.resolve({ syncedAt });
+    if (!unreadable && !needsRefresh && pulledAt && now() - pulledAt < PULL_FLOOR) return Promise.resolve({ syncedAt });
     return heartbeat();
   }
 

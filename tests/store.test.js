@@ -592,6 +592,23 @@ test('an interrupted write that landed is answered by what the server now says',
   assert.equal(remote()[0].version, 'landed', 'retry did not replace the accepted write');
 });
 
+test('reopening a view reconciles a lost write reply even just after a sync', async () => {
+  const { store, intercept, remote, calls } = harness();
+  await store.init();
+  await store.add({ storage: onServer });
+  intercept(() => {
+    remote().push({ address, scope: 'global', tags: ['Landed'], version: 'accepted' });
+    intercept(null);
+    throw new TypeError('Connection lost');
+  });
+  await assert.rejects(write(store, ['Landed']), /server/);
+  calls.length = 0;
+  await Promise.all([store.sync(), store.sync()]);
+  await store.sync();
+  assert.deepEqual(store.state().records, remote());
+  assert.equal(calls.length, 1);
+});
+
 test('a save is one write, and a file carried in is one write however many it holds', async () => {
   const { store } = harness();
   await store.init();
