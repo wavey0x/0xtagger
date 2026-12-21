@@ -1,10 +1,15 @@
 import { parseAddress, query, UI } from './shared.js';
 import { explorerNetwork, scopeOf } from './networks.js';
 
-const EXCLUDED = 'input,textarea,select,script,style,[hidden],[inert],.sr-only,' +
-  `[aria-hidden="true"],[contenteditable]:not([contenteditable="false"]),${UI}`;
-const BUTTON = 'button,[role="button"]';
-export const UNSAFE_HOST = `${EXCLUDED},${BUTTON}`;
+// Exempt only the recognized host. An editable or hidden ancestor still
+// disqualifies a wallet, even if the wallet itself is an approved button.
+function excludedHosts({ allowed, visibleWhenInert } = {}) {
+  const buttons = allowed ? `:is(button,[role="button"]):not(${allowed})` : 'button,[role="button"]';
+  const inert = visibleWhenInert ? `[inert]:not(${visibleWhenInert})` : '[inert]';
+  return 'input,textarea,select,script,style,[hidden],.sr-only,[aria-hidden="true"],' +
+    `[contenteditable]:not([contenteditable="false"]),${UI},${buttons},${inert}`;
+}
+export const UNSAFE_HOST = excludedHosts();
 
 // Block explorers and wallet apps address a wallet the same way.
 const ADDRESS_PATH = /^\/address\/([^/]+)\/?$/;
@@ -156,9 +161,7 @@ function identify(element, url, { attributes = [], identifies = [], anchors, nam
 // Identify every candidate an adapter's rules select within a changed branch.
 export function collect(root, url, rules) {
   const candidates = rules.candidates ? rules.candidates(root) : query(root, rules.targets);
-  // Exempt only the recognized button. Hidden or editable content and
-  // controls around it still disqualify the display.
-  const excluded = rules.allowed ? `${EXCLUDED},:is(${BUTTON}):not(${rules.allowed})` : UNSAFE_HOST;
+  const excluded = excludedHosts(rules);
   const found = [];
   for (const element of candidates) {
     if (element.closest(excluded) || rules.skip?.(element)) continue;

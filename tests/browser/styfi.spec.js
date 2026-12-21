@@ -336,6 +336,10 @@ for (const panel of ['wallet', 'proposal']) test(`stYFI mobile ${panel} editing 
   await input(page).fill('Mobile treasury');
   await submit(page);
   await expect(page.locator(`#${panel}-panel [data-0xtagger-tag]`)).toHaveAttribute('data-0xtagger-tag', 'Mobile treasury');
+  // The ranking behind the drawer still shows this wallet. Its controls
+  // stay inside the site's inert region until the drawer closes.
+  await expect(wallet(page)).toHaveAttribute('data-0xtagger-tag', 'Mobile treasury');
+  await expect(page.locator('main[inert] #ranking-body [data-0xtagger-edit]')).toHaveCount(1);
   expect(await page.evaluate(() => window.saves.at(-1))).toMatchObject({ address, scope: 'global' });
   await page.locator(`#${panel}-panel [data-0xtagger-edit]`).getByRole('button').click();
   await input(page).press('Escape');

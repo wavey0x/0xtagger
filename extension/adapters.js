@@ -476,6 +476,10 @@ const styfiAdapter = site({
   rules: {
     targets: STYFI_TARGETS,
     allowed: STYFI_ADDRESS,
+    // seen: https://styfi.wavey.info/ — open a wallet or proposal on
+    // mobile — 2026-11-14. The ranking stays visible behind the drawer.
+    // Keep its names in place. The site makes the entire shell inert.
+    visibleWhenInert: 'main.shell',
     resolve: styfiIdentity,
   },
 });
