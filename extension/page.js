@@ -115,6 +115,7 @@ export async function createPageController({
   function displayBox(element, address) {
     const shows = box => box.textContent.toLowerCase().replace(/\s/g, '').includes(address);
     for (let box = element; ; ) {
+      if (!box.firstElementChild) return box;
       const inside = [...box.children].filter(child => !child.matches(UI) && child.textContent.trim());
       // Follow the address wherever exactly one child still shows it: a row that
       // sets a site's name above the address keeps the two on separate lines,
@@ -342,7 +343,7 @@ export async function createPageController({
     markSurface(target);
     shown.toggleAttribute(TEXT, Boolean(adapter.textOnly && (tag || target.editButton)));
     const button = target.editButton?.shadowRoot.querySelector('button');
-    if (button) {
+    if (button && button.getAttribute('aria-description') !== (tag || null)) {
       button.title = tag ? `${tag}\nEdit tags` : 'Edit tags';
       if (tag) button.setAttribute('aria-description', tag);
       else button.removeAttribute('aria-description');
@@ -370,13 +371,16 @@ export async function createPageController({
   function validate(item) {
     const element = item.element;
     const address = parseAddress(item.address);
-    if (!address || !(element instanceof win.HTMLElement) || !element.isConnected ||
+    if (!address || !(element instanceof win.HTMLElement) || !element.isConnected) return null;
+    if (element.firstElementChild &&
         element.querySelector('input,textarea,select,button,a[href],[role="button"],[contenteditable]:not([contenteditable="false"])')) return null;
     const style = win.getComputedStyle(element);
     if (style.display === 'none' || style.visibility === 'hidden' || !element.getClientRects().length) return null;
     // A native prefix remains authoritative. Never fight the site's pseudo-element.
-    const nativePrefix = win.getComputedStyle(element, '::before').content;
-    if (!element.hasAttribute(TAG) && nativePrefix && !['none', 'normal', '""'].includes(nativePrefix)) return null;
+    if (!element.hasAttribute(TAG)) {
+      const nativePrefix = win.getComputedStyle(element, '::before').content;
+      if (nativePrefix && !['none', 'normal', '""'].includes(nativePrefix)) return null;
+    }
     const network = item.network || health.network;
     if (network) { normalizeScope(network); if (network === 'global') throw new Error('adapter-network-invalid'); }
     return { element, address, network, naming: item.naming !== false,
@@ -509,6 +513,7 @@ export async function createPageController({
     return true;
   }
   function run(force = false) {
+    if (force) clearTimeout(timer);
     timer = null;
     if (stopped) return;
     const began = win.performance.now();
@@ -559,39 +564,36 @@ export async function createPageController({
     for (const change of changes) {
       const element = change.target.nodeType === 1 ? change.target : change.target.parentElement || change.target.host;
       if (!element || element.closest(UI)) continue;
-      if (change.type === 'childList') {
-        const nodes = [...change.addedNodes, ...change.removedNodes];
-        if (nodes.length && nodes.every(node => node.nodeType === 1 && node.matches(UI))) {
-          // A framework may discard just the line we inserted while keeping
-          // its address node. Put that line back on the next scan.
-          for (const node of change.removedNodes) {
-            if (node.matches('[data-0xtagger-name-line]')) schedule(element);
-            const owner = buttonOwners.get(node);
-            if (!node.isConnected && targets.get(owner)?.editButton === node) schedule(owner);
-          }
-          continue;
+      const nodes = change.type === 'childList' ? [...change.addedNodes, ...change.removedNodes] : null;
+      if (nodes?.length && nodes.every(node => node.nodeType === 1 && node.matches(UI))) {
+        // A framework may discard just the line we inserted while keeping
+        // its address node. Put that line back on the next scan.
+        for (const node of change.removedNodes) {
+          if (node.matches('[data-0xtagger-name-line]')) schedule(element);
+          const owner = buttonOwners.get(node);
+          if (!node.isConnected && targets.get(owner)?.editButton === node) schedule(owner);
         }
+        continue;
       }
-      if (change.type === 'attributes' && (change.attributeName.startsWith('data-0xtagger') || change.attributeName === 'aria-description')) continue;
-      if (change.type === 'attributes' && change.oldValue === element.getAttribute(change.attributeName)) continue;
+      const attribute = change.attributeName;
+      const value = attribute && element.getAttribute(attribute);
+      if (attribute && change.oldValue === value) continue;
       const existing = element.closest(`[${ADDRESS}]`);
       // Hover styling and tooltip text do not change a verified wallet identity.
-      const presentation = change.type === 'attributes' &&
-        (PRESENTATION.includes(change.attributeName) ||
-         ['title', 'aria-label'].includes(change.attributeName) &&
-         (!parseAddress(element.getAttribute(change.attributeName)) || parseAddress(element.getAttribute(change.attributeName)) === targets.get(existing)?.address));
+      const tooltip = attribute === 'title' || attribute === 'aria-label';
+      const address = tooltip && parseAddress(value);
+      const presentation = PRESENTATION.includes(attribute) || (tooltip && (!address || address === targets.get(existing)?.address));
       // A framework repainting a live panel writes the same text back into the
       // same row. That is not a change of identity, and tearing the annotation
       // down for it — to rebuild it a frame later — is what makes the panel
       // flicker. Anything that genuinely reads differently, and every change to
       // an attribute identity rests on, still clears at once.
-      const rewritten = change.type !== 'attributes' && existing &&
-        targets.get(existing)?.text === existing.textContent.trim();
+      const rewritten = !attribute && existing && targets.get(existing)?.text === existing.textContent.trim();
       if (!presentation) {
         // Targets are never nested, so the annotation attribute is their index.
         // An ancestor is found by one lookup; descendants by a scoped query.
         if (existing && !rewritten) remove(existing);
-        if (change.type === 'childList') {
+        if (nodes) {
           for (const node of change.removedNodes) {
             if (node.nodeType === 1) for (const gone of query(node, `[${ADDRESS}]`)) remove(gone);
           }
@@ -600,8 +602,8 @@ export async function createPageController({
         }
       }
       // A tooltip added to the page root needs only its own branch scanned.
-      if (change.type === 'childList' && (element === doc.body || element === doc.documentElement)) {
-        for (const node of [...change.addedNodes, ...change.removedNodes]) if (node.nodeType === 1 && !node.matches(UI)) schedule(node);
+      if (nodes && (element === doc.body || element === doc.documentElement)) {
+        for (const node of nodes) if (node.nodeType === 1 && !node.matches(UI)) schedule(node);
       } else schedule(existing || element);
     }
   }
