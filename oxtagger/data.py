@@ -12,6 +12,8 @@ ADDRESS = re.compile(r"0x[0-9a-f]{40}", re.IGNORECASE)
 CHAIN = re.compile(r"[1-9][0-9]{0,19}")
 SCOPE = re.compile(rf"global|eip155:{CHAIN.pattern}")
 SOURCE = re.compile(r"[a-z0-9]+(?:[:-][a-z0-9]+)*")
+TAG_CONTROL = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
+DESCRIPTION_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]")
 MAX_TAGS = 32
 MAX_TAG_LENGTH = 80
 MAX_DESCRIPTION_LENGTH = 1024
@@ -21,27 +23,27 @@ RECORD_FIELDS = {"address", "scope", "tags", "version", "source", "description"}
 
 def clean_tag(tag: str) -> str:
     tag = tag.strip()
-    if not tag or len(tag) > MAX_TAG_LENGTH or re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", tag):
+    if not tag or len(tag) > MAX_TAG_LENGTH or TAG_CONTROL.search(tag):
         raise ValueError(f"Tags must contain 1–{MAX_TAG_LENGTH} characters and no control characters.")
     return tag
 
 
 def distinct(tags: list[str]) -> list[str]:
-    if len({tag.casefold() for tag in tags}) != len(tags):
+    if len(tags) > 1 and len(set(map(str.casefold, tags))) != len(tags):
         raise ValueError("Each tag in a list must be distinct.")
     return tags
 
 
 def clean_description(text: str) -> str:
     text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
-    if len(text) > MAX_DESCRIPTION_LENGTH or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]", text):
+    if len(text) > MAX_DESCRIPTION_LENGTH or DESCRIPTION_CONTROL.search(text):
         raise ValueError(f"Use at most {MAX_DESCRIPTION_LENGTH} characters and no control characters except tabs and line breaks.")
     return text
 
 
 def readable(record) -> bool:
     """Stored records must already be canonical. Never silently repair a snapshot."""
-    if not isinstance(record, dict) or record.keys() - RECORD_FIELDS:
+    if not isinstance(record, dict) or not RECORD_FIELDS.issuperset(record):
         return False
     address, scope = record.get("address"), record.get("scope")
     version, tags = record.get("version"), record.get("tags")
@@ -57,10 +59,11 @@ def readable(record) -> bool:
     if not isinstance(tags, list) or not 0 < len(tags) <= MAX_TAGS:
         return False
     try:
-        if not all(isinstance(tag, str) and clean_tag(tag) == tag for tag in tags):
-            return False
+        for tag in tags:
+            if not isinstance(tag, str) or clean_tag(tag) != tag:
+                return False
         distinct(tags)
-        return isinstance(description, str) and clean_description(description) == description
+        return description == "" or (isinstance(description, str) and clean_description(description) == description)
     except ValueError:
         return False
 
@@ -73,7 +76,7 @@ def record(row: sqlite3.Row) -> dict:
     item = dict(row)
     try:
         item["tags"] = json.loads(item.pop("tags_json"))
-    except (ValueError, TypeError) as error:
+    except (ValueError, TypeError, RecursionError) as error:
         raise InvalidBook("Unreadable tags in the book.") from error
     for key in ("source", "description"):
         if item[key] is None:

@@ -241,7 +241,11 @@ def create_app(database: str | Path) -> FastAPI:
             headers = {"ETag": mark_of(db), "X-0xtagger-Role": role}
             if request.headers.get("if-none-match") == headers["ETag"]:
                 return Response(status_code=304, headers=headers)
-            records = [record(row) for row in db.execute("SELECT * FROM tags ORDER BY scope, address")]
+            # Take the rows and ETag from one snapshot. Release the read lock
+            # before decoding and validating every tag in a large book.
+            rows = db.execute("SELECT * FROM tags ORDER BY scope, address").fetchall()
+        records = [record(row) for row in rows]
+        del rows
         return JSONResponse({"records": records}, headers=headers)
 
     @app.put("/tags", dependencies=[Depends(require_writer)])
