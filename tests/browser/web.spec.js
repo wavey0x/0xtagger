@@ -812,3 +812,33 @@ test.describe('remembering a web book', () => {
     await expect(page.locator('main')).toBeHidden();
   });
 });
+
+test('import exclusions follow file rows across pages, network changes and Select all', async ({ page, request }) => {
+  const records = Array.from({ length: 102 }, (_, index) => ({
+    address: '0x77ba' + index.toString(16).padStart(36, '0'), scope: 'global', tags: ['Review ' + index],
+  }));
+  await put(request, base, records[0].address, 'eip155:8453', ['Already on Base']);
+  await unlock(page);
+  await expect(page.locator('#import')).toBeVisible();
+  await page.locator('#import-file').setInputFiles({ name: 'many.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ records })) });
+  const network = page.getByRole('combobox', { name: 'Import network' });
+  const confirm = page.locator('#confirm-import');
+  await page.getByRole('checkbox', { name: /^Import Review 0 on / }).uncheck();
+  await network.selectOption('eip155:8453');
+  await expect(confirm).toHaveText('Import 101 names');
+  await page.locator('#next-page').click();
+  const last = page.getByRole('checkbox', { name: /^Import Review 101 on / });
+  await last.uncheck();
+  await expect(confirm).toHaveText('Import 100 names');
+  await page.locator('#select-all input').click();
+  await expect(last).toBeChecked();
+  await last.uncheck();
+  await network.selectOption('global');
+  await expect(confirm).toHaveText('Import 100 names');
+  await confirm.click();
+  await expect(page.locator('#review')).toBeHidden();
+  const result = await (await request.get(base + '/tags', { headers: key })).json();
+  const saved = result.records.filter(item => item.scope === 'global' && item.address.startsWith('0x77ba'));
+  expect(saved.map(item => item.address).sort()).toEqual(records.slice(1, -1).map(item => item.address));
+});

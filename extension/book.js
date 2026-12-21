@@ -783,6 +783,9 @@ function renderReview() {
   // Left out by the row a name came in on. A position in a list that is worked
   // out again on every change names a different thing each time it changes.
   pending.choices = outcome.add;
+  // Earlier exclusions can be hidden by a network choice or a newer sync.
+  pending.selected = 0;
+  for (const entry of pending.choices) if (!pending.left.has(entry.row)) pending.selected++;
   renderReviewPage();
   const said = [];
   if (outcome.kept) said.push(`${outcome.kept} name${outcome.kept === 1 ? '' : 's'} you already have ${outcome.kept === 1 ? 'was' : 'were'} kept`);
@@ -793,11 +796,13 @@ function renderReview() {
   const bad = $('#review-invalid');
   bad.hidden = !outcome.invalid.length;
   bad.querySelector('summary').textContent = `${outcome.invalid.length} row${outcome.invalid.length === 1 ? '' : 's'} could not be read`;
-  bad.querySelector('ul').replaceChildren(...outcome.invalid.map(item => {
+  const errors = document.createDocumentFragment();
+  for (const item of outcome.invalid) {
     const line = document.createElement('li');
     line.textContent = `Row ${item.row}: ${item.reason[0].toLocaleLowerCase()}${item.reason.slice(1)}`;
-    return line;
-  }));
+    errors.append(line);
+  }
+  bad.querySelector('ul').replaceChildren(errors);
   $('#review-network').setAttribute('aria-invalid', String(Boolean(pending.badScope)));
   if (pending.badScope) $('#review-summary').textContent = pending.badScope;
   updateSelection();
@@ -827,8 +832,10 @@ function renderReviewPage() {
     const display = checksumAddress(entry.address);
     box.setAttribute('aria-label', `Import ${entry.tags[0]} on ${scopeName(entry.scope)}, ${display}`);
     box.onchange = () => {
+      if (box.checked === !pending.left.has(entry.row)) return;
       if (box.checked) pending.left.delete(entry.row);
       else pending.left.add(entry.row);
+      pending.selected += box.checked ? 1 : -1;
       updateSelection();
     };
     label.append(box, tagNames(entry, name));
@@ -858,17 +865,16 @@ $('#next-page').onclick = () => turnPage(1);
 // Excluding a single name does not change any of the other rows. Keep
 // focus, scroll position and the checksums already on screen.
 function updateSelection() {
-  const rows = pending.choices.filter(entry => !pending.left.has(entry.row));
-  $('#confirm-import').textContent = rows.length
-    ? `Import ${rows.length.toLocaleString()} name${rows.length === 1 ? '' : 's'}` : 'Nothing to import';
-  $('#confirm-import').disabled = state.readOnly || busy || !rows.length || Boolean(pending.badScope);
-  pending.ready = rows;
-  $('#select-all').hidden = !pending.choices.length;
-  $('#select-all span').textContent = pending.choices.length > PAGE_SIZE
-    ? `Select all ${pending.choices.length.toLocaleString()}` : 'Select all';
+  const { selected, choices } = pending;
+  $('#confirm-import').textContent = selected
+    ? `Import ${selected.toLocaleString()} name${selected === 1 ? '' : 's'}` : 'Nothing to import';
+  $('#confirm-import').disabled = state.readOnly || busy || !selected || Boolean(pending.badScope);
+  $('#select-all').hidden = !choices.length;
+  $('#select-all span').textContent = choices.length > PAGE_SIZE
+    ? `Select all ${choices.length.toLocaleString()}` : 'Select all';
   const all = $('#select-all input');
-  all.checked = rows.length > 0 && rows.length === pending.choices.length;
-  all.indeterminate = rows.length > 0 && !all.checked;
+  all.checked = selected > 0 && selected === choices.length;
+  all.indeterminate = selected > 0 && !all.checked;
 }
 $('#select-all input').onchange = event => {
   for (const entry of pending.choices) {
@@ -876,6 +882,7 @@ $('#select-all input').onchange = event => {
     else pending.left.add(entry.row);
   }
   for (const box of document.querySelectorAll('#review-rows input')) box.checked = event.target.checked;
+  pending.selected = event.target.checked ? pending.choices.length : 0;
   updateSelection();
 };
 // What the file said, with the one network choice the screen offers applied to
@@ -899,14 +906,15 @@ watchPending(changes => {
 });
 $('#cancel-import').onclick = () => { if (!busy) { showReview(false); tell(''); } };
 $('#confirm-import').onclick = async () => {
-  if (busy || state.readOnly || !pending?.ready?.length || pending.badScope) return;
+  if (busy || state.readOnly || !pending?.selected || pending.badScope) return;
   const review = pending;
   busy = true;
   render();
   $('#review').inert = true;
   $('#confirm-import').textContent = 'Importing…';
   try {
-    const result = await rpc({ type: 'Import', records: review.ready, book: review.book });
+    const records = review.choices.filter(entry => !review.left.has(entry.row));
+    const result = await rpc({ type: 'Import', records, book: review.book });
     if (pending !== review) return;
     showReview(false);
     tell(`${result.added.toLocaleString()} name${result.added === 1 ? '' : 's'} imported.`, true);
