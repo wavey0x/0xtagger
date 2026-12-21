@@ -27,7 +27,8 @@ const site = ({ rules, watch = [], ...adapter }) => ({
 // seen: etherscan.io/ — search `vitalik.eth`; the last result links
 //       /address/vitalik.eth and its resolved address is in a sibling span
 //       beside the link — 2026-10-16.
-const SEARCH_ROW = '.search-panel-container li[role="option"] > a[href]';
+const SEARCH_OPTION = '.search-panel-container li[role="option"]';
+const SEARCH_ROW = `${SEARCH_OPTION} > a[href]`;
 // The row saying who first funded an address. Where the explorer has a name for
 // them it prints that name alone, in a plain truncating span carrying none of
 // the markers its tables use, so the link is the only thing saying which wallet
@@ -51,7 +52,8 @@ const CONTRACT_READER = '.js-read-contract-function';
 // address is on their own copy control beside the link.
 // seen: etherscan.io/token/0x863a0d8bfc940969087bec4e4f1824f312a21565
 //       — Holders, rows 8–16 — 2026-10-19.
-const HOLDER_LINK = '#theadHolderTable + tbody td:nth-child(2) a[href*="/token/"][href*="?a="]';
+const HOLDER_CELL = '#theadHolderTable + tbody td:nth-child(2)';
+const HOLDER_LINK = `${HOLDER_CELL} a[href*="/token/"][href*="?a="]`;
 const holderAddress = (element, url) => {
   if (!element.matches(HOLDER_LINK)) return null;
   let link;
@@ -138,7 +140,9 @@ const etherscanAdapter = site({
   // seen: blastscan.io/address/0x000000000000000000000000000000000000dEaD
   //       — open address page; it keeps the Etherscan layout — 2026-10-22.
   matches: url => Boolean(etherscanNetwork(url.hostname)),
-  watch: ['data-highlight-value'],
+  // Search results and holders depend on a sibling's text or copy control.
+  scanRoot: root => root.closest?.(`${SEARCH_OPTION},${HOLDER_CELL},.from-address-col`) || root,
+  watch: ['data-highlight-value', 'data-clipboard-text'],
   // The heading of an address page is what the page is about, and so is each
   // address a view function answers with. A name alone would take away the one
   // thing identifying everything below it, or the value that was asked for.
@@ -231,7 +235,8 @@ const SAFE_SELECTOR_NAME = '[data-testid="safe-selector-trigger-name"]';
 const SAFE_SELECTOR_ADDRESS = '[data-testid="safe-selector-trigger-address"]';
 const SAFE_SELECTOR_DETAILS = '[data-testid="safe-selector-trigger-details"]';
 const SAFE_SELECTOR = `${SAFE_SELECTOR_NAME},${SAFE_SELECTOR_ADDRESS}`;
-const SAFE_WIDGET = '[class*="addressContainer"],[class*="EthHashInfo_container"],[class*="SrcEthHashInfo_container"]';
+const SAFE_ADDRESS = '[class*="addressContainer"]';
+const SAFE_WIDGET = `${SAFE_ADDRESS},[class*="EthHashInfo_container"]`;
 // Safe's address widget sets the name in a box of its own, under a plain class
 // rather than a hashed one, and sometimes puts a badge beside it saying which
 // of Safe's books the name came from. The name's own box is the first child:
@@ -253,7 +258,7 @@ const SAFE_COPIES = '[role="button"][aria-label*="0x"]';
 // Exactly forty characters and no more: a transaction hash starts the same way
 // and runs longer, and its first forty would name a wallet nobody mentioned.
 const WHOLE_ADDRESS = /0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/;
-const safePair = element => element.closest(`${SAFE_NAME},[class*="addressContainer"]`)?.parentElement || null;
+const safePair = element => element.closest?.(`${SAFE_NAME},${SAFE_ADDRESS}`)?.parentElement;
 
 // Safe puts a named wallet above its address, but an unnamed wallet has only
 // the address line. Give the latter a place for our name without replacing the
@@ -261,9 +266,8 @@ const safePair = element => element.closest(`${SAFE_NAME},[class*="addressContai
 // seen: app.safe.global/settings/setup?safe=eth:0xFE11a5009f2121622271e7dd0FD470264e076af6
 //       — Members > Signers, compare a named signer with an unnamed one — 2026-10-18.
 const safeNameBefore = element => {
-  const addressLine = element.closest('[class*="addressContainer"]');
-  const pair = addressLine && safePair(element);
-  return pair && !pair.querySelector(SAFE_NAME) && pair.contains(addressLine) ? addressLine : null;
+  const addressLine = element.closest(SAFE_ADDRESS);
+  return addressLine && !addressLine.parentElement?.querySelector(SAFE_NAME) ? addressLine : null;
 };
 
 const safeAdapter = site({
@@ -271,9 +275,9 @@ const safeAdapter = site({
   matches: url => url.hostname === 'app.safe.global',
   source: 'safe:page',
   nameBefore: safeNameBefore,
-  // The selected account's name depends on its sibling address, even when
-  // Safe updates that address without rebuilding or renaming the account.
-  scanRoot: root => root.closest?.(SAFE_SELECTOR_DETAILS) || root,
+  // Safe can update the name, address and explorer link independently.
+  scanRoot: root => root.closest?.(SAFE_SELECTOR_DETAILS) || safePair(root) || root.closest?.(`header,${SAFE_WIDGET}`) || root,
+  watch: ['data-testid'],
   // What Safe calls this address, read from the box it sets names in — never
   // from our own replacement, which lives in a stylesheet and leaves the title
   // alone. Safe's two placeholders name no wallet: one is the page talking
@@ -325,7 +329,7 @@ const safeAdapter = site({
       grid-column: 2 / -1;
     }`,
   rules: {
-    targets: `a[href*="/address/"],[data-address],[title],[class*="addressContainer"] span,main span,${SAFE_NAME_BOX},${SAFE_SELECTOR},${SAFE_COPIES} [class*="actorText"]`,
+    targets: `${SAFE_ADDRESS_LINK},[data-address],[title],${SAFE_ADDRESS} span,main span,${SAFE_NAME_BOX},${SAFE_SELECTOR},${SAFE_COPIES} [class*="actorText"]`,
     attributes: ['data-address', 'title', 'aria-label'],
     identifies: ['data-address'],
     // A name may stand in for the address in Safe's name boxes, including the
@@ -345,25 +349,27 @@ const safeAdapter = site({
       // seen: app.safe.global/transactions/tx?safe=hyper-evm:0x518C21DC88D9780c0A1Be566433c571461A70149
       //       &id=multisig_0x518C21DC88D9780c0A1Be566433c571461A70149_0xb9b970ebc8b90fe4ae8e4f6002fa29955200f337cfa70b7cefe94c08a057cccf
       //       — expand the first swapOwner action — 2026-10-21.
-      const highlightedAddress = element.matches('span') && element.closest('[class*="addressContainer"]') &&
+      const addressLine = element.closest(SAFE_ADDRESS);
+      const highlightedAddress = addressLine && element.matches('span') &&
         element.children.length && [...element.children].every(child => child.localName === 'b') &&
         parseAddress(element.textContent.trim());
       if (element.children.length && !element.matches(`${SAFE_ADDRESS_LINK},${SAFE_SELECTOR}`) && !highlightedAddress) return true;
       // One name to a widget. Where Safe shows a name above the address and the
       // widget proves which wallet it is, the name is the display a tag
       // replaces, and the address below is left to go on being an address.
-      const pair = element.closest('[class*="addressContainer"]') && safePair(element);
-      const fullAddress = pair && query(pair, '[class*="addressContainer"] span')
+      const pair = addressLine?.parentElement;
+      if (!pair?.querySelector(SAFE_NAME)) return false;
+      return Boolean(pair.querySelector(SAFE_ADDRESS_LINK)) || query(pair, `${SAFE_ADDRESS} span`)
         .some(node => parseAddress(node.textContent.trim()));
-      return Boolean(pair?.querySelector(SAFE_NAME) && (pair.querySelector(SAFE_ADDRESS_LINK) || fullAddress));
     },
     // Explorer links in a compact EthHashInfo widget can identify its display,
     // and the selected Safe is named by the URL and the header's explorer link.
     sources: (element, url) => {
-      const widget = element.matches(SAFE_NAME_BOX) ? safePair(element) : element.closest(SAFE_WIDGET);
+      const name = element.matches(SAFE_NAME_BOX);
+      const widget = name ? safePair(element) : element.closest(SAFE_WIDGET);
       const found = widget ? query(widget, SAFE_ADDRESS_LINK).map(link => addressLink(link, url)?.address) : [];
-      if (element.matches(SAFE_NAME_BOX) && widget) {
-        found.push(...query(widget, '[class*="addressContainer"] span').map(node => parseAddress(node.textContent.trim())));
+      if (name && widget) {
+        found.push(...query(widget, `${SAFE_ADDRESS} span`).map(node => parseAddress(node.textContent.trim())));
       }
       // A control that names itself by the address it copies says it whole.
       const copies = element.closest(SAFE_COPIES)?.getAttribute('aria-label')?.match(WHOLE_ADDRESS);

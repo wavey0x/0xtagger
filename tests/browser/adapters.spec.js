@@ -228,6 +228,19 @@ test.describe('Etherscan embedded transfers', () => {
   });
 });
 
+test('an ENS result follows its separately updated address without replacing the native link', async ({ page }) => {
+  await start(page, { site: 'https://etherscan.io/', html: `<header>
+    <div class="search-panel-container"><ul><li role="option">
+      <span hidden>${address}</span><a id="result" href="/address/name.eth">name.eth</a>
+    </li></ul></div></header><main></main>` });
+  const result = page.locator('#result');
+  await expect(result).toHaveAttribute('data-0xtagger-tag', 'Treasury');
+  await page.locator('li > span[hidden]').evaluate((span, at) => { span.textContent = at; }, other);
+  await expect(result).toHaveAttribute('data-0xtagger-address', other);
+  await expect(result).not.toHaveAttribute('data-0xtagger-tag');
+  await expect(result).toHaveAttribute('href', '/address/name.eth');
+});
+
 test.describe('Etherscan token holders', () => {
   const site = `https://etherscan.io/token/generic-tokenholders2?m=dark&a=${other}&p=1`;
   const row = ({ id = 'holder', href = `/token/${other}?a=${address}`, copied = address,
@@ -250,6 +263,16 @@ test.describe('Etherscan token holders', () => {
     await expect(page.locator('#analytics-holder')).not.toHaveAttribute('data-0xtagger-address');
     await page.locator('#copy-holder').click();
     expect(await page.evaluate(() => window.nativeCopied)).toBe(address);
+  });
+
+  test('rechecks a holder when the native copy address changes on its own', async ({ page }) => {
+    await start(page, { site, html: table(row()), framed: true });
+    const changeCopy = at => page.locator('#copy-holder').evaluate((link, address) => { link.dataset.clipboardText = address; }, at);
+    await expect(page.locator('#holder')).toHaveAttribute('data-0xtagger-tag', 'Treasury');
+    await changeCopy(other);
+    await expect(page.locator('#holder')).not.toHaveAttribute('data-0xtagger-address');
+    await changeCopy(address);
+    await expect(page.locator('#holder')).toHaveAttribute('data-0xtagger-tag', 'Treasury');
   });
 
   test('offers the verified holder name with an all-networks default', async ({ page }) => {
@@ -769,6 +792,18 @@ test.describe('Safe address widget', () => {
     await open(page, disputed);
     await expect(page.locator('[data-0xtagger-address],[data-0xtagger-name-line]')).toHaveCount(0);
     await expect(page.locator('#addr')).toHaveText(address);
+  });
+
+  test('rechecks the widget name when only its explorer link changes', async ({ page }) => {
+    await open(page, widget({ shown: address }));
+    const changeLink = at => page.locator('#explorer').evaluate((link, address) => {
+      link.href = `https://etherscan.io/address/${address}`;
+    }, at);
+    await expect(page.locator('#name')).toHaveAttribute('data-0xtagger-tag', 'Treasury');
+    await changeLink(other);
+    await expect(page.locator('#name')).not.toHaveAttribute('data-0xtagger-address');
+    await changeLink(address);
+    await expect(page.locator('#name')).toHaveAttribute('data-0xtagger-tag', 'Treasury');
   });
 
   test('returns an unnamed address to Safe when its tag is hidden or the row changes', async ({ page }) => {
