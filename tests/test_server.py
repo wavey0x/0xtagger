@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 import re
 from urllib.parse import urljoin
 
@@ -180,6 +181,14 @@ def test_app_update_check_tracks_public_files_independently_of_the_book(tmp_path
             assert fingerprint() != original
             file.write_bytes(contents)
             assert fingerprint() == original
+        # A deployment may replace an asset with the same size and timestamp.
+        css = root / 'book.css'
+        old = css.stat()
+        replacement = root / 'next.css'
+        replacement.write_bytes(b' ' * old.st_size)
+        os.utime(replacement, ns=(old.st_atime_ns, old.st_mtime_ns))
+        replacement.replace(css)
+        assert fingerprint() != original
         assert client.get('/tags', headers=HEADERS).headers['etag'] == mark
 
 

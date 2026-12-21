@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import closing, contextmanager
+from functools import lru_cache
 from hashlib import sha256
 import json
 import os
@@ -297,10 +298,15 @@ def create_app(database: str | Path) -> FastAPI:
             mark = mark_of(db, changed=changed)
         return JSONResponse({"results": results}, headers={"ETag": mark})
 
-    @app.head('/')
-    @app.get('/')
-    def read_ui():
-        html = (WEB_ROOT / 'book.html').read_text(encoding='utf-8').replace('book-extension.js', 'book-web.js')
+    template = WEB_ROOT / 'book.html'
+    assets = {name: WEB_ROOT / name for name in sorted(WEB_ASSETS)}
+    ui_files = (template, *assets.values())
+
+    # Installed clients poll with HEAD. Rehash the public files only when one
+    # changes, and still use the contents alone to identify the deployed UI.
+    @lru_cache(maxsize=1)
+    def render_ui(_versions):
+        html = template.read_text(encoding='utf-8').replace('book-extension.js', 'book-web.js')
         # Paint the locked shell before the modules arrive. Only the hosted
         # entry point can enable the form, after checking the secure context.
         html = html.replace('id="welcome" hidden', 'id="welcome"')
@@ -322,20 +328,27 @@ def create_app(database: str | Path) -> FastAPI:
         # A running Home Screen app can check its UI with HEAD, without
         # reading the book. Include nested imports and CSS-only changes.
         fingerprint = sha256(html.encode())
-        for name in sorted(WEB_ASSETS):
+        for name, path in assets.items():
             fingerprint.update(name.encode() + b'\0')
-            fingerprint.update(sha256((WEB_ROOT / name).read_bytes()).digest())
+            fingerprint.update(sha256(path.read_bytes()).digest())
         tag = fingerprint.hexdigest()
-        return HTMLResponse(html.replace('__UI_DIGEST__', tag), headers={'ETag': f'"{tag}"'})
+        return html.replace('__UI_DIGEST__', tag).encode(), tag
+
+    @app.head('/')
+    @app.get('/')
+    def read_ui():
+        versions = tuple((s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) for s in map(Path.stat, ui_files))
+        html, tag = render_ui(versions)
+        return HTMLResponse(html, headers={'ETag': f'"{tag}"'})
 
     # Only the sign-in shell and its explicit static dependencies are public.
     @app.get('/{asset:path}')
     def read_asset(asset: str):
         asset = re.sub(r'^ui/[0-9a-f]{64}/', '', asset)
-        if asset not in WEB_ASSETS:
+        if asset not in assets:
             raise HTTPException(404)
         media = 'application/manifest+json' if asset == 'book.webmanifest' else None
-        return FileResponse(WEB_ROOT / asset, media_type=media)
+        return FileResponse(assets[asset], media_type=media)
 
     return app
 
