@@ -465,12 +465,11 @@ const styfiAdapter = site({
         !document.querySelector('thead [data-sort="address"]')) {
       return { status: 'stale', reason: 'styfi-ranking-missing' };
     }
-    const rows = query(document, STYFI_ROW);
     // seen: https://styfi.wavey.info/ — initial load — 2026-11-14. The hidden
     // Stakers tab starts with skeleton rows and aria-busy, not an empty message.
     // A deep-linked wallet can already be identified while that request loads.
     if (ranking.getAttribute('aria-busy') !== 'true' &&
-        rows.some(row => !row.querySelector('td.empty') && !row.querySelector(STYFI_ADDRESS))) {
+        query(document, STYFI_ROW).some(row => !row.querySelector(`td.empty, ${STYFI_ADDRESS}`))) {
       return { status: 'stale', reason: 'styfi-wallet-display-changed' };
     }
     return { status: 'ready', network: 'eip155:1' };
