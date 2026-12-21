@@ -161,6 +161,21 @@ function render(next = state, changes) {
   sharing.update(state);
 }
 const keyOf = record => recordKey(record.address, record.scope);
+const byName = (a, b) => a.record.tags[0].localeCompare(b.record.tags[0]) ||
+  a.record.address.localeCompare(b.record.address) || a.record.scope.localeCompare(b.record.scope);
+
+// The rest of the book is already sorted. Locate a changed name with
+// a binary search so each edit needs only a handful of locale comparisons.
+function insertEntry(record) {
+  const entry = searchEntry(record);
+  let low = 0, high = entries.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (byName(entries[middle], entry) < 0) low = middle + 1;
+    else high = middle;
+  }
+  entries.splice(low, 0, entry);
+}
 function indexBook(next, reset, changes) {
   let filtersChanged = true;
   if (!reset && changes && next.stateRevision === state.stateRevision + 1) {
@@ -169,21 +184,19 @@ function indexBook(next, reset, changes) {
       const index = entries.findIndex(item => item.record.address === record.address && item.record.scope === record.scope);
       const previous = entries[index]?.record;
       if (previous) entries.splice(index, 1);
-      if (record.tags.length) entries.push(searchEntry(record));
+      if (record.tags.length) insertEntry(record);
       if (!previous || !record.tags.length || previous.source !== record.source) filtersChanged = true;
     }
   } else {
     // Preserve visited rows, their checksums and any copy feedback across a sync.
     const previous = new Map();
     if (!reset) for (const entry of entries) if (entry.row) previous.set(keyOf(entry.record), entry);
-    entries = next.records.map(searchEntry);
+    entries = next.records.map(searchEntry).sort(byName);
     if (previous.size) for (const entry of entries) {
       const held = previous.get(keyOf(entry.record));
       if (held && held.record.version === entry.record.version) entry.row = held.row;
     }
   }
-  entries.sort((one, two) => one.record.tags[0].localeCompare(two.record.tags[0]) ||
-    one.record.address.localeCompare(two.record.address) || one.record.scope.localeCompare(two.record.scope));
   if (!filtersChanged) return;
   const addresses = new Set(), networks = new Set(), sources = new Set();
   for (const record of next.records) {

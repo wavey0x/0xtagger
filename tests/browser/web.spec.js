@@ -64,6 +64,9 @@ test('hosted book: one server, scoped edits, stale writes and file round trip wi
     await page.getByRole('textbox', { name: 'Tag 1', exact: true }).fill('New Optimism tag');
     await page.getByRole('textbox', { name: 'Tag 1', exact: true }).press('Enter');
     await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('#results .record strong')).toHaveText([
+      'An all-networks tag', 'Base treasury', 'New Optimism tag', 'Saved by the extension',
+    ]);
 
     await page.locator('#import-file').setInputFiles({ name: 'safe.json', mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify({ records: [{ address: imported, scope: 'eip155:8453', tags: ['Imported'], source: 'safe:address-book' }] })) });
