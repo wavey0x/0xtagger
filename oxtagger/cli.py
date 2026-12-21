@@ -2,6 +2,7 @@
 
 import argparse
 from http.client import HTTPException
+from itertools import chain
 import json
 import os
 import sqlite3
@@ -118,13 +119,13 @@ def request(url: str, *, token: str, method: str = "GET", body=None):
         # A refusal is an answer worth reading: a conflict carries what stands.
         try:
             return error.code, json.load(error)
-        except (ValueError, HTTPException, OSError):
+        except (ValueError, RecursionError, HTTPException, OSError):
             if 400 <= error.code < 500:
                 return error.code, None
             raise Unavailable(f"the book answered {error.code}") from error
     except (urllib.error.URLError, HTTPException, OSError) as error:
         raise Unavailable(f"{urlsplit(url).netloc or url} could not be reached") from error
-    except (json.JSONDecodeError, UnicodeError) as error:
+    except (ValueError, RecursionError) as error:
         raise Unavailable("the book returned an unreadable reply") from error
 
 
@@ -235,16 +236,22 @@ def entry(record: dict) -> dict:
     }
 
 
-def read_lines(path: str) -> list[str]:
-    if path == "-":
-        return sys.stdin.read().splitlines()
+def read_lines(path: str | None):
+    if not path:
+        return
     try:
-        return Path(path).read_text(encoding="utf-8").splitlines()
+        if path == "-":
+            yield from sys.stdin
+        else:
+            with Path(path).open(encoding="utf-8-sig") as source:
+                yield from source
+    except UnicodeError:
+        sys.exit(f"{PROG}: cannot read {path} as UTF-8")
     except OSError as error:
         sys.exit(f"{PROG}: cannot read {path}: {error.strerror}")
 
 
-def addresses_from(path: str):
+def addresses_from(path: str | None):
     """One or more addresses per line; blank lines and # comments skipped."""
     for line in read_lines(path):
         yield from line.split("#", 1)[0].split()
@@ -286,16 +293,16 @@ def report(rows: list[dict], book: str, as_json: bool) -> None:
     if not rows:
         print("No tag in your book matches that.")
         return
-    named = [" · ".join([row["label"], *row["tags"]]) for row in rows if row["found"]]
-    width = max((len(value) for value in named), default=0)
-    for row in rows:
+    names = [" · ".join([row["label"], *row["tags"]]) if row["found"] else "" for row in rows]
+    width = max(map(len, names))
+    for row, name in zip(rows, names):
         line = f"{short(row['address'])}  "
         if not row["found"]:
             line += "— not in your book"
             if row["elsewhere"]:
                 line += f" (named on {', '.join(row['elsewhere'])})"
         else:
-            line += " · ".join([row["label"], *row["tags"]]).ljust(width)
+            line += name.ljust(width)
             line += f"  {row['scope_name']}"
             if row["source"]:
                 line += f"  from {SOURCES.get(row['source'], row['source'])}"
@@ -323,8 +330,7 @@ def lookup(argv: list[str]) -> int:
         parser.print_help()
         return 0
 
-    wanted = [] if args.find else normalize(
-        [*args.address, *(addresses_from(args.file) if args.file else [])])
+    wanted = [] if args.find else normalize(chain(args.address, addresses_from(args.file)))
 
     try:
         book, token = connection()
@@ -359,11 +365,14 @@ def named(text: str) -> tuple[str, str] | None:
     text = text.strip()
     if not text or text.startswith("#"):
         return None
-    address, separator, tag = text.partition("=")
-    if not separator:
-        parts = text.split(None, 1)
-        address, tag = parts[0], (parts[1] if len(parts) > 1 else "")
-    address, tag = address.strip(), tag.strip()
+    # Only an equals sign beside the address separates it from the name.
+    parts = text.split(None, 1)
+    if "=" in parts[0]:
+        address, _, tag = text.partition("=")
+    else:
+        address = parts[0]
+        tag = parts[1].removeprefix("=") if len(parts) > 1 else ""
+    tag = tag.strip()
     if not ADDRESS.fullmatch(address):
         sys.exit(f"{PROG}: not a full Ethereum address: {address!r}")
     if not tag:
@@ -376,21 +385,20 @@ def named(text: str) -> tuple[str, str] | None:
 
 def additions_from(values, scope: str) -> list[dict]:
     """Check and group every name before sending a single batch."""
-    held: dict[str, list[str]] = {}
+    held: dict[str, dict[str, str]] = {}
     for value in values:
         pair = named(value)
         if pair is None:
             continue
         address, tag = pair
-        tags = held.setdefault(address, [])
-        if tag.casefold() not in {existing.casefold() for existing in tags}:
-            tags.append(tag)
+        tags = held.setdefault(address, {})
+        tags.setdefault(tag.casefold(), tag)
+        if len(held) > MAX_CHANGES:
+            sys.exit(f"{PROG}: a batch carries at most {MAX_CHANGES} addresses")
         if len(tags) > MAX_TAGS:
             sys.exit(f"{PROG}: {address} has more than {MAX_TAGS} tags in one batch")
-    if len(held) > MAX_CHANGES:
-        sys.exit(f"{PROG}: a batch carries at most {MAX_CHANGES} addresses")
     return [
-        {"address": address, "scope": scope, "tags": tags, "source": SOURCE}
+        {"address": address, "scope": scope, "tags": list(tags.values()), "source": SOURCE}
         for address, tags in held.items()
     ]
 
@@ -471,8 +479,7 @@ def write_input(argv: list[str], command: str, description: str) -> tuple[argpar
         parser.print_help()
         return args, []
 
-    names = additions_from(
-        [*args.name, *(read_lines(args.file) if args.file else [])], scope)
+    names = additions_from(chain(args.name, read_lines(args.file)), scope)
     return args, names
 
 

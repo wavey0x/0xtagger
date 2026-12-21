@@ -375,6 +375,23 @@ def test_a_hash_in_a_name_survives_file_input(book, tmp_path):
     assert held(book)[(ADDRESS, 'eip155:1')]['tags'] == ['DAO #1']
 
 
+def test_file_additions_preserve_first_spelling_and_separators_in_names(book, tmp_path):
+    names = tmp_path / 'names.txt'
+    names.write_text(f'{ADDRESS} payroll\n{ADDRESS} Vault = #2\n{OTHER} = Legal\n', encoding='utf-8-sig')
+    assert cli.add([f'{ADDRESS}=Payroll', '--file', str(names)]) == 0
+    assert {key: record['tags'] for key, record in held(book).items()} == {
+        (ADDRESS, 'global'): ['Payroll', 'Vault = #2'],
+        (OTHER, 'global'): ['Legal']}
+
+
+def test_unreadable_file_stops_the_whole_batch_before_writing(book, tmp_path):
+    names = tmp_path / 'names.txt'
+    names.write_bytes(f'{ADDRESS} Treasury\n'.encode() + b'\xff')
+    with pytest.raises(SystemExit, match='UTF-8'):
+        cli.add(['--file', str(names)])
+    assert writes(book) == 0
+
+
 def test_an_unaccountable_capacity_reply_is_not_retried(book, monkeypatch, capsys):
     """A malformed 409 cannot silently drop a requested addition."""
     foreign = '0x' + 'ef' * 20
