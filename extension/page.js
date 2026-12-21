@@ -755,11 +755,10 @@ export async function createPageController({
       reportCounts();
     }
   }
-  // One record, applied to the index this page already holds: no book to rebuild
-  // and only the addresses it names to repaint. A view that has fallen behind
-  // says so, and the caller asks for the whole book instead.
+  // Repaint the edited wallet only. A missed revision asks the caller
+  // to fetch the whole book again.
   function patch(message) {
-    const address = message?.change?.address;
+    const address = message?.changes?.[0]?.address;
     const next = applyChange(walletState(address), message);
     if (!next) return false;
     state.stateRevision = next.stateRevision;

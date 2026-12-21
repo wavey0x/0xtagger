@@ -2,7 +2,7 @@ import { recordConflict, validateRecord, validateSnapshot } from './shared.js';
 
 // Where books are kept. Every record of every book lives in one store, keyed by
 // the book it belongs to, so a book is a range: it loads, copies and deletes as
-// one, while a save touches one row.
+// one, while a save touches only the edited networks of one wallet.
 //
 // Only the worker opens this. Views ask the worker for what they need, which is
 // what keeps a single copy authoritative — and means no other context can be

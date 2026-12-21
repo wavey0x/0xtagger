@@ -606,7 +606,7 @@ test('single-record updates keep the correct wallet and fall back to its remaini
   const eth = { ...record, scope: 'eip155:1', tags: ['Ethereum'], version: 'eth' };
   await start(page, { records: [record, eth] });
   const patch = (stateRevision, { address, scope }, record) => page.evaluate(
-    message => window.controller.patch(message), { activeBook: 'book-1', stateRevision, change: { address, scope, record } });
+    message => window.controller.patch(message), { activeBook: 'book-1', stateRevision, changes: [record || { address, scope, tags: [] }] });
   await edit(page).click();
   await expect(input(page)).toHaveValue('Ethereum');
   const second = { ...record, address: other, tags: ['Payroll'] };

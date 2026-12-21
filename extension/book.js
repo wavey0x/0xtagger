@@ -112,13 +112,13 @@ function connect() {
 $('#connect-empty').onclick = connect;
 const picker = manageBooks ? bookPicker({ connect, remove: askRemove, tell }) : () => {};
 $('#location').closest('.connection-line').hidden = !manageBooks;
-function render(next = state, change) {
+function render(next = state, changes) {
   if (!currentSnapshot(next, state)) return;
   if (state.error && !next.error && $('#message').textContent === state.error) tell('');
   const switched = next.activeBook !== state.activeBook;
   const updated = switched || next.records !== state.records || next.readOnly !== state.readOnly;
   if (switched) { searchField.value = ''; clearFilters(); quickNetwork.reset(); limit = SHOWN; tell(''); }
-  if (updated) indexBook(next, switched || next.readOnly !== state.readOnly, change);
+  if (updated) indexBook(next, switched || next.readOnly !== state.readOnly, changes);
   state = next;
   picker(state);
   // A confirmation belongs to the book named in its text. Another open
@@ -161,15 +161,17 @@ function render(next = state, change) {
   sharing.update(state);
 }
 const keyOf = record => recordKey(record.address, record.scope);
-function indexBook(next, reset, change) {
+function indexBook(next, reset, changes) {
   let filtersChanged = true;
-  if (!reset && change && next.stateRevision === state.stateRevision + 1) {
-    const { address, scope, record } = change;
-    const index = entries.findIndex(item => item.record.address === address && item.record.scope === scope);
-    const previous = entries[index]?.record;
-    if (previous) entries.splice(index, 1);
-    if (record) entries.push(searchEntry(record));
-    filtersChanged = !previous || !record || previous.source !== record.source;
+  if (!reset && changes && next.stateRevision === state.stateRevision + 1) {
+    filtersChanged = false;
+    for (const record of changes) {
+      const index = entries.findIndex(item => item.record.address === record.address && item.record.scope === record.scope);
+      const previous = entries[index]?.record;
+      if (previous) entries.splice(index, 1);
+      if (record.tags.length) entries.push(searchEntry(record));
+      if (!previous || !record.tags.length || previous.source !== record.source) filtersChanged = true;
+    }
   } else {
     // Preserve visited rows, their checksums and any copy feedback across a sync.
     const previous = new Map();

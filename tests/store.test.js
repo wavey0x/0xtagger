@@ -727,32 +727,32 @@ test('a file that is not a book is refused before anything is written', async ()
   assert.deepEqual(store.state().records.map(entry => entry.tags[0]), ['Treasury']);
 });
 
-test('a view applies one record, and asks for the book when it has missed one', () => {
+test('a view applies one complete wallet edit and asks for a fresh snapshot on a gap', () => {
   const held = { activeBook: 'book-1', stateRevision: 7, syncedAt: null,
     records: [{ address, scope: 'global', tags: ['Treasury'], version: 'one' }] };
-  const announce = (change, revision = 8, book = 'book-1') =>
-    ({ type: 'Updated', change, activeBook: book, stateRevision: revision, syncedAt: 100 });
+  const announce = (changes, revision = 8, book = 'book-1') =>
+    ({ type: 'Updated', changes, activeBook: book, stateRevision: revision, syncedAt: 100 });
 
   const renamed = { address, scope: 'global', tags: ['Renamed'], version: 'two' };
-  const after = applyChange(held, announce({ address, scope: 'global', record: renamed }));
+  const after = applyChange(held, announce([renamed]));
   assert.deepEqual(after.records, [renamed]);
   assert.equal(after.stateRevision, 8);
   assert.equal(after.syncedAt, 100);
   assert.deepEqual(held.records.map(entry => entry.tags[0]), ['Treasury'], 'the copy it was given is left alone');
 
-  const added = applyChange(held, announce({ address: other, scope: 'eip155:8453',
-    record: { address: other, scope: 'eip155:8453', tags: ['Payroll'], version: 'two' } }));
-  assert.equal(added.records.length, 2);
-  assert.deepEqual(applyChange(held, announce({ address, scope: 'global', record: null })).records, []);
+  const added = { address: other, scope: 'eip155:8453', tags: ['Payroll'], version: 'two' };
+  assert.equal(applyChange(held, announce([added])).records.length, 2);
+  const removed = { address, scope: 'global', tags: [] };
+  assert.deepEqual(applyChange(held, announce([removed])).records, []);
+  const moved = { ...renamed, scope: 'eip155:1' };
+  assert.deepEqual(applyChange(held, announce([removed, moved])).records, [moved]);
 
-  // A gap, another book, or a whole-book update: this view cannot patch it.
-  assert.equal(applyChange(held, announce({ address, scope: 'global', record: renamed }, 9)), null);
-  assert.equal(applyChange(held, announce({ address, scope: 'global', record: renamed }, 7)), null);
-  assert.equal(applyChange(held, announce({ address, scope: 'global', record: renamed }, 8, 'book-2')), null);
-  assert.equal(applyChange(held, announce({ address: other, scope: 'global', record: renamed })), null);
-  assert.equal(applyChange(held, announce({ address, scope: 'eip155:1', record: renamed })), null);
-  assert.equal(applyChange(held, announce({ address, scope: 'global' })), null);
-  assert.equal(applyChange(held, announce({ record: null })), null);
+  assert.equal(applyChange(held, announce([renamed], 9)), null);
+  assert.equal(applyChange(held, announce([renamed], 7)), null);
+  assert.equal(applyChange(held, announce([renamed], 8, 'book-2')), null);
+  for (const invalid of [[], [renamed, added], [renamed, removed], [{ address, scope: 'global' }], [null]]) {
+    assert.equal(applyChange(held, announce(invalid)), null);
+  }
   assert.equal(applyChange(held, { type: 'Updated', state: held }), null);
 });
 

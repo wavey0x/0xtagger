@@ -254,27 +254,36 @@ export function recordConflict(scope, current) {
   return Object.assign(new Error('Saved elsewhere while you were editing.'), { status: 409, scope, current });
 }
 
-// Keep untouched records and their order across an edit. Open editors may
-// still hold the previous array while a write is being confirmed.
-export function replaceRecord(records, address, scope, record) {
+// Apply one wallet's edits together. An empty tag list removes that scope,
+// just as it does in storage. A previous snapshot may still be in use.
+export function editWallet(records, changes) {
+  const [record] = changes;
+  const { address, scope } = record;
+  if (changes.length > 1) {
+    const scopes = new Set(changes.map(item => item.scope));
+    const kept = records.filter(item => item.address !== address || !scopes.has(item.scope));
+    return kept.concat(changes.filter(item => item.tags.length));
+  }
   const index = records.findIndex(item => item.address === address && item.scope === scope);
-  if (index < 0) return record ? records.concat(record) : records;
-  return record ? records.with(index, record) : records.toSpliced(index, 1);
+  if (index < 0) return record.tags.length ? records.concat(record) : records;
+  return record.tags.length ? records.with(index, record) : records.toSpliced(index, 1);
 }
 
 export function currentSnapshot(next, current) {
   return Number.isSafeInteger(next?.stateRevision) && next.stateRevision >= current.stateRevision;
 }
 
-// One record, applied to the copy a view already holds. Anything other than
+// One edit, applied to the copy a view already holds. Anything other than
 // the very next revision of the same book means this view has missed
 // something, and the answer to that is to ask for the whole book again.
 export function applyChange(state, message) {
-  if (!message?.change || message.activeBook !== state.activeBook) return null;
+  const changes = message?.changes;
+  if (!Array.isArray(changes) || !changes.length || message.activeBook !== state.activeBook) return null;
   if (message.stateRevision !== state.stateRevision + 1) return null;
-  const { address, scope, record } = message.change;
-  if (!address || !scope || (record !== null && (record?.address !== address || record?.scope !== scope))) return null;
-  const records = replaceRecord(state.records, address, scope, record);
+  const address = changes[0]?.address;
+  if (!address || changes.some(item => item?.address !== address || !item.scope || !Array.isArray(item.tags))) return null;
+  if (changes.length > 1 && new Set(changes.map(item => item.scope)).size !== changes.length) return null;
+  const records = editWallet(state.records, changes);
   return { ...state, records, stateRevision: message.stateRevision,
     syncedAt: message.syncedAt ?? state.syncedAt };
 }

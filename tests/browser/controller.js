@@ -37,15 +37,11 @@ export async function start(page, { html = wallets, site = 'https://etherscan.io
         window.state.stateRevision += 1;
         window.saveCompleted = true;
         if (window.deferNotice) return { versions };
-        if (changes.length > 1) {
-          window.controller.updateState(structuredClone(window.state));
-          return { versions };
-        }
         // The worker answers the save, then tells every page what changed —
         // including this one, which is how its own tags come to be repainted.
         const announced = { type: 'Updated', activeBook: window.state.activeBook,
           stateRevision: window.state.stateRevision, syncedAt: null,
-          change: { address, scope: changes[0].scope, record: entries[0] } };
+          changes: entries.map((entry, index) => entry || { address, scope: changes[index].scope, tags: [] }) };
         // A page that cannot place the record asks for the book, as it does
         // against the real worker.
         if (!window.controller.patch(announced)) window.controller.updateState(structuredClone(window.state));

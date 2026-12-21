@@ -1298,7 +1298,8 @@ test('installed extension: descriptions stay in trusted views through reads, upd
     const renamed = (await state()).records[0];
     expect(renamed.description).toBe('Private research context');
     expect((await rpc(save({ ...draft, tags: renamed.tags, version: renamed.version,
-      description: 'Revised private context' }))).ok).toBe(true);
+      description: 'Revised private context' }, { scope: 'eip155:1', version: null,
+      tags: ['Ethereum name'], description: 'More private context' }))).ok).toBe(true);
     expect((await rpc({ type: 'RenameBook', book: active, name: 'Research' })).ok).toBe(true);
     const conflict = await fromPage(save({ ...tagOnly, version: first.version, tags: ['Stale name'] }));
     expect(conflict.status).toBe(409);
@@ -1309,7 +1310,7 @@ test('installed extension: descriptions stay in trusted views through reads, upd
     }), tab.id))[0].result;
     await expect.poll(async () => (await messages()).some(message => message.state)).toBe(true);
     const announced = await messages();
-    expect(announced.some(message => message.change)).toBe(true);
+    expect(announced.some(message => message.changes?.length === 2)).toBe(true);
     expect(JSON.stringify(announced)).not.toContain('description');
     expect(JSON.stringify(announced)).not.toContain('private context');
     await website.getByRole('button', { name: 'Edit wallet tags', exact: true }).first().click();

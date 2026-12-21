@@ -1,4 +1,4 @@
-import { alreadyNamed, difference, findRecord, indexBook, isLoopback, matchesDraft, normalizeAPI, normalizeDescription, normalizeTags, normalizeScope, normalizeSource, parseAddress, recordConflict, replaceRecord, validKey, validateImport } from './shared.js';
+import { alreadyNamed, difference, editWallet, findRecord, indexBook, isLoopback, matchesDraft, normalizeAPI, normalizeDescription, normalizeTags, normalizeScope, normalizeSource, parseAddress, recordConflict, validKey, validateImport } from './shared.js';
 import { createServerBook } from './stores/server.js';
 
 const MAX_NAME = 40;
@@ -75,9 +75,8 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
   }
   // The revision orders snapshots for every view that holds one, and it comes
   // from the write that produced it: a view is never told about a change the
-  // records do not already have. A change to one record is announced as that
-  // record; everything else is the whole book, because that is what changed.
-  function changed(change = null) { notify(state(), change); }
+  // records do not already have. An edit sends just the affected networks.
+  function changed(changes = null) { notify(state(), changes); }
   function serial(operation) {
     const result = queue.then(operation);
     queue = result.catch(() => {});
@@ -393,7 +392,6 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
         if (remote) {
           await beginWrite();
           saved = await remote.put(changes);
-          await cacheChanges(saved.map((record, i) => record || erase(address, changes[i].scope)));
         } else {
           ({ records: saved, revision } = await local.save(book, changes));
         }
@@ -403,9 +401,10 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
         // An explicit null, however, reports a deletion on this network.
         if (status === 409 && current !== undefined) {
           if (remote && (findRecord(records, address, scope)?.version ?? null) !== (current?.version ?? null)) {
-            await cacheChanges([current || erase(address, scope)]);
-            records = replaceRecord(records, address, scope, current);
-            changed({ address, scope, record: current });
+            const updates = [current || erase(address, scope)];
+            await cacheChanges(updates);
+            records = editWallet(records, updates);
+            changed(updates);
           }
           needsRefresh = false;
           if (changes.length === 1 && matchesDraft(current, changes[0])) return confirmation([current]);
@@ -415,13 +414,13 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
         }
         throw failure;
       }
-      const change = changes.length === 1 ? { address, scope: changes[0].scope, record: saved[0] } : null;
-      if (change) records = replaceRecord(records, address, change.scope, change.record);
-      else records = records.filter(item => item.address !== address || !scopes.has(item.scope)).concat(saved.filter(Boolean));
+      const updates = saved.map((record, i) => record || erase(address, changes[i].scope));
+      if (remote) await cacheChanges(updates);
+      records = editWallet(records, updates);
       const recovered = error !== null;
       error = null;
       needsRefresh = false;
-      changed(recovered ? null : change);
+      changed(recovered ? null : updates);
       return confirmation(saved);
     });
   }

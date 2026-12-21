@@ -254,7 +254,7 @@ async function connect(access) {
   let announce = () => {};
   const store = createStore({
     hostedBook: { url, ...access },
-    notify: (state, change) => announce(state, change),
+    notify: (state, changes) => announce(state, changes),
   });
 
   await store.init();

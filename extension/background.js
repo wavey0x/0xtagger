@@ -145,7 +145,7 @@ async function finishPendingSite() {
 // Research stays in 0xtagger's own views. Websites need tags and versions to
 // annotate and edit, but never descriptions, even in a conflict reply.
 function pageRecord(record) {
-  if (!record) return record;
+  if (!record || !Object.hasOwn(record, 'description')) return record;
   const { description, ...visible } = record;
   return visible;
 }
@@ -154,26 +154,27 @@ const pageState = ({ activeBook, bookName, books, readOnly, stateRevision, recor
   activeBook, bookName, multipleBooks: books.length > 1, readOnly, stateRevision, records: records.map(pageRecord),
 });
 
-function broadcast(state, change) {
+function broadcast(state, changes) {
   if (editMenuVisible !== !state.readOnly) {
     editMenuVisible = !state.readOnly;
     chrome.contextMenus.update('edit-tag', { visible: editMenuVisible }).catch(() => {});
   }
-  // One record costs the same to send however large the book is; the whole
-  // book costs the whole book, to every tab, every time.
-  const message = change
-    ? { type: 'Updated', change, activeBook: state.activeBook, stateRevision: state.stateRevision, syncedAt: state.syncedAt }
+  const message = changes
+    ? { type: 'Updated', changes, activeBook: state.activeBook, stateRevision: state.stateRevision, syncedAt: state.syncedAt }
     : { type: 'Updated', state };
   // The popup and the book page hear this on the runtime channel. A website
   // hears it only where it was enabled, because that is the only place a
   // content script of ours is listening.
   chrome.runtime.sendMessage(message).catch(() => {});
-  const pageMessage = change
-    ? { ...message, change: { ...change, record: pageRecord(change.record) } }
-    : { ...message, state: pageState(state) };
-  chrome.tabs.query({}).then(tabs => Promise.allSettled(tabs
-    .filter(tab => tab.url && sites[new URL(tab.url).origin])
-    .map(tab => send(tab.id, pageMessage, {}))));
+  if (!Object.keys(sites).length) return;
+  chrome.tabs.query({}).then(tabs => {
+    const enabled = tabs.filter(tab => tab.url && sites[new URL(tab.url).origin]);
+    if (!enabled.length) return;
+    const pageMessage = changes
+      ? { ...message, changes: changes.map(pageRecord) }
+      : { ...message, state: pageState(state) };
+    for (const tab of enabled) send(tab.id, pageMessage, {});
+  });
 }
 async function authorizedPage(sender) {
   if (sender.id !== chrome.runtime.id || !sender.tab || !/^https?:/.test(sender.url || '')) return false;

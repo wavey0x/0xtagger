@@ -6,14 +6,14 @@ export const emptyState = { books: [], activeBook: null, bookName: '', bookKind:
 export const shortAddress = display => `${display.slice(0, 8)}…${display.slice(-6)}`;
 export const $ = selector => document.querySelector(selector);
 
-// An update arrives either whole or as one record. A view that is not exactly
+// An update arrives either whole or as one wallet edit. A view that is not exactly
 // one revision behind the same book has missed something and asks for the rest.
 export function watchBook(held, render) {
   chrome.runtime.onMessage.addListener(message => {
     if (message?.type !== 'Updated') return;
     if (message.state) { render(message.state); return; }
     const next = applyChange(held(), message);
-    if (next) render(next, message.change);
+    if (next) render(next, message.changes);
     else rpc({ type: 'State' }).then(result => render(result.state)).catch(() => {});
   });
 }
