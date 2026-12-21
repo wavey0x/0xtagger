@@ -271,16 +271,22 @@ export function applyChange(state, message) {
 // a removal is written everywhere else. An empty answer means a sync learned
 // nothing, which should then cost nothing downstream.
 export function difference(held, incoming) {
-  const before = indexBook(held);
-  const after = indexBook(incoming);
+  if (!held.length) return incoming;
+  const remaining = indexBook(held);
   const changes = [];
-  for (const [key, record] of after) if (before.get(key)?.version !== record.version) changes.push(record);
-  for (const [key, record] of before) if (!after.has(key)) changes.push({ address: record.address, scope: record.scope, tags: [] });
+  for (const record of incoming) {
+    const key = recordKey(record.address, record.scope);
+    if (remaining.get(key)?.version !== record.version) changes.push(record);
+    remaining.delete(key);
+  }
+  for (const { address, scope } of remaining.values()) changes.push({ address, scope, tags: [] });
   return changes;
 }
 
 export function indexBook(records) {
-  return new Map(records.map(entry => [recordKey(entry.address, entry.scope), entry]));
+  const index = new Map();
+  for (const record of records) index.set(recordKey(record.address, record.scope), record);
+  return index;
 }
 
 // Only portable fields leave the book. Edit versions belong to the original.

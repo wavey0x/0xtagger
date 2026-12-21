@@ -68,8 +68,8 @@ function harness({ remote = [], notify = () => {} } = {}) {
   // different test never sees them.
   const indexedDB = new IDBFactory();
   const now = () => ++clock;
-  const make = () => createStore({ storage, fetch, now, notify, uuid: () => `id-${++counter}`,
-    local: createRecords({ indexedDB, keyRange: FakeKeyRange }) });
+  const make = overrides => createStore({ storage, fetch, now, notify, uuid: () => `id-${++counter}`,
+    local: { ...createRecords({ indexedDB, keyRange: FakeKeyRange }), ...overrides } });
   const corrupt = async (id, row) => {
     const database = await new Promise((resolve, reject) => {
       const request = indexedDB.open('0xtagger', 1);
@@ -160,6 +160,31 @@ test('an unreadable copy of a server book is rebuilt from the server, never heal
   await again.init();
   assert.deepEqual(again.state().records, [kept]);
   assert.equal(again.state().error, null);
+});
+
+test('a failed rebuild cannot leave an empty cache certified by the previous ETag', async () => {
+  const kept = { address, scope: 'global', tags: ['Shared'], version: 'one' };
+  const { store, make, corrupt } = harness({ remote: [kept] });
+  await store.init();
+  const { book } = await store.add({ storage: onServer });
+  await corrupt(book, { address: other, scope: 'global', tags: [] });
+  const interrupted = make({ write: async () => { throw new Error('Disk full'); } });
+  await interrupted.init();
+  await interrupted.refresh();
+  assert.match(interrupted.state().error, /Disk full/);
+
+  const restarted = make();
+  await restarted.init();
+  await restarted.refresh();
+  assert.deepEqual(restarted.state().records, [kept]);
+});
+
+test('a batch that cannot be stored leaves neither partial records nor a new revision', async () => {
+  const local = createRecords({ indexedDB: new IDBFactory(), keyRange: FakeKeyRange });
+  const first = { address, scope: 'global', tags: ['First'] };
+  // IndexedDB rejects an uncloneable value synchronously, after the first put was queued.
+  await assert.rejects(local.write('book', [first, { ...first, address: other, tags: [() => {}] }]));
+  assert.deepEqual(await local.load('book'), { records: [], revision: 0 });
 });
 
 test('connecting a server from an unreadable book opens one that can be saved to', async () => {
@@ -627,6 +652,21 @@ test('a book that did change is sent once, and every view hears about it', async
   await store.refresh();
   assert.deepEqual(store.state().records.map(entry => entry.tags[0]), ['Renamed elsewhere']);
   assert.ok(store.state().stateRevision > settled);
+});
+
+test('a sync updates exact scopes and drops only the records missing from the new snapshot', async () => {
+  const first = { address, scope: 'global', tags: ['All'], version: 'one' };
+  const second = { ...first, scope: 'eip155:1', tags: ['Old'], version: 'two' };
+  const third = { ...first, address: other, tags: ['Unchanged'], version: 'three' };
+  const { store, make, intercept } = harness({ remote: [first, second, third] });
+  await store.init();
+  await store.add({ storage: onServer });
+  const next = [{ ...second, tags: ['Updated'], version: 'four' }, third];
+  intercept(() => response({ records: next }, 200, '"updated"'));
+  await store.refresh();
+  const restarted = make();
+  await restarted.init();
+  assert.deepEqual(restarted.state().records, next);
 });
 
 test('repeated read failures stay quiet, and an unchanged response announces recovery', async () => {

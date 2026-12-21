@@ -85,8 +85,8 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
     [...held.filter(item => item.address !== address || item.scope !== scope), ...(record ? [record] : [])];
   async function saveBooks() { await storage.set({ books, activeBook: active }); }
   // Hosted views keep their snapshot in this tab. The extension also mirrors it to disk.
-  async function cacheChanges(changes) {
-    if (local) ({ revision } = await local.write(active, changes));
+  async function cacheChanges(changes, options) {
+    if (local) ({ revision } = await local.write(active, changes, options));
     else revision += 1;
   }
   async function saveSync() {
@@ -105,10 +105,9 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
   async function readBook() {
     const rebuild = remote && unreadable;
     const answer = remote ? await remote.load(rebuild || needsRefresh ? null : mark) : await local.load(active);
-    if (rebuild) ({ revision } = await local.drop(active));
     const changes = answer.records ? difference(records, answer.records) : [];
-    if (changes.length) {
-      if (remote) await cacheChanges(changes);
+    if (rebuild || changes.length) {
+      if (remote) await cacheChanges(changes, { replace: rebuild });
       else revision = answer.revision;
       records = answer.records;
     }
@@ -304,7 +303,7 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
       if (!item) throw new Error('That address book is gone.');
       if (books.length === 1) throw new Error('0xtagger keeps at least one address book.');
       books = books.filter(other => other.id !== id);
-      ({ revision } = await local.drop(id));
+      ({ revision } = await local.write(id, [], { replace: true }));
       await storage.remove([syncKey(id)]);
       if (active === id) await open(books[0].id);
       await saveBooks();

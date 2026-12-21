@@ -102,21 +102,21 @@ export function createRecords({ indexedDB: factory = globalThis.indexedDB, keyRa
     // A record that arrives with a version keeps it — that is a server's answer
     // being mirrored; one without gets ours. Either way it brings its own
     // source, because a batch is records arriving rather than records changing.
-    async write(id, wanted) {
+    async write(id, wanted, { replace = false } = {}) {
       const [records, meta, transaction] = await begin();
-      const saved = wanted.map(record => store(records, id, record));
-      // A write carrying nothing changes nothing, including the count that
-      // tells every reader the book moved. Nothing reloads for no reason.
-      const revision = wanted.length ? await bumped(meta) : await standing(meta);
+      let saved;
+      try {
+        // A failed rebuild must leave the old cache intact for the next retry.
+        if (replace) records.delete(book(id));
+        saved = wanted.map(record => store(records, id, record));
+      } catch (error) {
+        // Synchronous errors (e.g. structured cloning) don't abort queued puts.
+        transaction.abort();
+        throw error;
+      }
+      const revision = replace || wanted.length ? await bumped(meta) : await standing(meta);
       await settled(transaction);
       return { records: saved, revision };
-    },
-    async drop(id) {
-      const [records, meta, transaction] = await begin();
-      records.delete(book(id));
-      const revision = await bumped(meta);
-      await settled(transaction);
-      return { revision };
     },
   };
 }
