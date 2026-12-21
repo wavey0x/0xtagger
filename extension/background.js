@@ -237,8 +237,10 @@ async function handle(message, sender) {
   if (!view) throw new Error('Open 0xtagger to change settings.');
   if (message.type === 'BookURL') return { url: store.bookURL(message.book) };
   if (message.type === 'Sync') return store.sync();
-  if (message.type === 'Use') {
-    await store.use(message.book);
+  if (message.type === 'Use' || message.type === 'RemoveBook') {
+    if (message.type === 'Use') await store.use(message.book);
+    else await store.remove(message.book);
+    // Removing the active book can also open a server that needs a role check.
     return store.sync();
   }
   if (message.type === 'AddBook') {
@@ -288,7 +290,6 @@ async function handle(message, sender) {
     return writingLook;
   }
   if (message.type === 'RenameBook') return store.rename(message.book, message.name);
-  if (message.type === 'RemoveBook') return store.remove(message.book);
   if (message.type === 'Refresh') return store.refresh();
   // Which website the switch was flipped for, said before Chrome is asked, so
   // the answer can be honoured whether or not this popup is still here for it.

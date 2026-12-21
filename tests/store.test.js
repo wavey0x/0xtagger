@@ -246,6 +246,73 @@ test('books are separate, and switching between them changes neither', async () 
   assert.deepEqual(remote().map(entry => entry.tags[0]), ['Shared'], 'the server holds only its own book');
 });
 
+test('a view opening mid-switch cannot see the old records under the new book', async () => {
+  const { store, storage } = harness();
+  await store.init();
+  const device = store.state().activeBook;
+  await write(store, ['Private']);
+  const { book } = await store.add({ storage: onServer });
+  await store.use(device);
+
+  const before = store.state();
+  const get = storage.get;
+  let during;
+  storage.get = keys => { during = store.state(); return get(keys); };
+  await store.use(book);
+  assert.deepEqual(during, before);
+  assert.equal(store.state().activeBook, book);
+  assert.deepEqual(store.state().records, []);
+});
+
+test('failed settings writes leave the active book and saved names intact, even after restart', async () => {
+  const { store, storage, make } = harness();
+  await store.init();
+  const first = store.state().activeBook;
+  const { book } = await store.add({ storage: { kind: 'device' } });
+  await write(store, ['Keep me']);
+  const before = store.state();
+  storage.set = async () => { throw new Error('Settings unavailable'); };
+  for (const change of [
+    () => store.use(first),
+    () => store.rename(book, 'New name'),
+    () => store.add({ storage: { kind: 'device' } }),
+    () => store.remove(book),
+  ]) {
+    await assert.rejects(change(), /Settings unavailable/);
+    assert.deepEqual(store.state(), before);
+  }
+  const restarted = make();
+  await restarted.init();
+  assert.equal(restarted.state().activeBook, book);
+  assert.deepEqual(restarted.state().records, before.records);
+});
+
+test('reopening an existing server respects a later request to switch books', async () => {
+  const { store, saved } = harness();
+  await store.init();
+  const first = store.state().activeBook;
+  await store.add({ storage: onServer });
+  await Promise.all([store.add({ storage: onServer }), store.use(first)]);
+  assert.equal(store.state().activeBook, first);
+  assert.equal(saved.activeBook, first);
+});
+
+test('a failed device deletion leaves the book available to retry', async () => {
+  const { store, make } = harness();
+  await store.init();
+  const { book } = await store.add({ storage: { kind: 'device' } });
+  await write(store, ['First']);
+  const interrupted = make({ write: async () => { throw new Error('Write failed'); } });
+  await interrupted.init();
+  await assert.rejects(interrupted.remove(book), /Write failed/);
+  const restarted = make();
+  await restarted.init();
+  for (const view of [interrupted, restarted]) {
+    assert.equal(view.state().activeBook, book);
+    assert.deepEqual(view.state().records, store.state().records);
+  }
+});
+
 // Nobody calls their own computer 127.0.0.1, so a book kept on it is named
 // for what it is. A book somewhere else is named for where that is.
 test('a server book is named for its host, and one kept here for being here', async () => {
@@ -1076,23 +1143,27 @@ test('an import lands in the book it was reviewed against, or it does not land',
   assert.deepEqual(await store.merge(rows, store.state().activeBook), { added: 1 });
 });
 
-// A copy of a book is the same book somewhere else, origins included.
-
-
 // A link is pasted a second time when the key behind it has changed. Reopening
 // the old one walks straight back into the refusal that prompted it.
 test('pasting a link again for a server already here replaces its key', async () => {
-  const { store, calls } = harness();
+  const { store, calls, remote, make } = harness();
   await store.init();
   const { book } = await store.add({ storage: onServer });
+  await write(store, ['Old']);
+  remote().splice(0, 1, { address: other, scope: 'global', tags: ['New'], version: 'two' });
+  calls.length = 0;
   const replacement = 'rotated-secret'.padEnd(43, 'A');
   await store.add({ storage: { ...onServer, token: replacement } });
+  await store.sync();
   assert.equal(store.state().books.length, 2, 'and does not make a second book for it');
-
-  await store.refresh();
-  const asked = calls.filter(call => call.headers?.Authorization).at(-1);
-  assert.equal(asked.headers.Authorization, 'Bearer ' + replacement);
+  assert.equal(calls.length, 1, 'verification already returned the snapshot and role');
+  assert.equal(calls[0].headers.Authorization, 'Bearer ' + replacement);
   assert.equal(store.state().activeBook, book);
+  assert.equal(store.state().readOnly, false);
+  assert.deepEqual(store.state().records, remote());
+  const restarted = make();
+  await restarted.init();
+  assert.deepEqual(restarted.state().records, remote());
 });
 
 // Two views asking at once both looked, both found nothing, and both made a

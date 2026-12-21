@@ -83,7 +83,6 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
   }
   const replace = (held, address, scope, record) =>
     [...held.filter(item => item.address !== address || item.scope !== scope), ...(record ? [record] : [])];
-  async function saveBooks() { await storage.set({ books, activeBook: active }); }
   // Hosted views keep their snapshot in this tab. The extension also mirrors it to disk.
   async function cacheChanges(changes, options) {
     if (local) ({ revision } = await local.write(active, changes, options));
@@ -123,30 +122,46 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
     return updated;
   }
 
-  const leaving = () => (entry(active) ? { id: active, count: records.length } : null);
-
-  async function open(id) {
-    const item = entry(id);
-    if (id !== active) came = leaving();
-    active = id;
-    remote = server(item);
-    error = null;
-    needsRefresh = false;
-    unreadable = false;
-    mark = null;
-    pulledAt = 0;
-    syncedAt = null;
-    if (remote) {
-      const saved = (await storage.get(syncKey(id)))[syncKey(id)];
-      mark = typeof saved?.mark === 'string' ? saved.mark : null;
-      syncedAt = saved?.syncedAt || null;
-      needsRefresh = Boolean(saved?.pending);
+  // A State request can arrive during any await. Keep the current book
+  // intact until both the next snapshot and its saved selection are ready.
+  async function open(item, nextBooks = books, { connect = false } = {}) {
+    if (!item) throw new Error('That address book is gone.');
+    const { id } = item;
+    const candidate = server(item);
+    const key = syncKey(id);
+    let held, sync;
+    if (connect) {
+      // Verify a new or replacement key before saving it. This response
+      // already contains the current records and permissions.
+      const answer = await candidate.load();
+      held = await local.write(id, answer.records, { replace: Boolean(entry(id)) });
+      sync = { mark: answer.mark, syncedAt: now(), pending: false };
+    } else {
+      const [cache, settings] = await Promise.all([
+        local.load(id).catch(failure => ({ records: [], revision, error: failure?.message || 'Could not read the book.' })),
+        candidate && storage.get(key),
+      ]);
+      held = cache;
+      sync = settings?.[key];
     }
-    try {
-      const held = await local.load(id);
-      records = held.records;
-      revision = held.revision;
-    } catch (failure) { records = []; error = failure.message; unreadable = true; }
+    if (nextBooks !== books || id !== active) {
+      const settings = { books: nextBooks, activeBook: id };
+      if (connect) settings[key] = sync;
+      await storage.set(settings);
+    }
+
+    if (id !== active) came = active ? { id: active, count: records.length } : null;
+    books = nextBooks;
+    active = id;
+    remote = candidate;
+    records = held.records;
+    revision = held.revision;
+    error = held.error ?? null;
+    unreadable = error !== null;
+    mark = typeof sync?.mark === 'string' ? sync.mark : null;
+    syncedAt = sync?.syncedAt || null;
+    needsRefresh = Boolean(sync?.pending);
+    pulledAt = connect ? syncedAt : 0;
   }
 
   async function init() {
@@ -160,7 +175,7 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
     if (saved.books === undefined && saved.activeBook === undefined) {
       active = uuid();
       books = [{ id: active, name: 'My tags', storage: { kind: 'device' } }];
-      await saveBooks();
+      await storage.set({ books, activeBook: active });
     } else {
       books = saved.books;
       if (!Array.isArray(books) || books.some(item => !item?.id || !item.name) ||
@@ -170,7 +185,7 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
       for (const item of books) checkStorage(item.storage);
       active = saved.activeBook;
     }
-    await open(active);
+    await open(entry(active));
   }
 
   function refresh() {
@@ -217,69 +232,39 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
 
   function use(id) {
     return serial(async () => {
-      if (!entry(id)) throw new Error('That address book is gone.');
-      await open(id);
-      await saveBooks();
+      await open(entry(id));
       changed();
       return {};
     });
   }
 
-  // Making a book is the only moment its storage is chosen.
+  function newBook(name, where) {
+    if (books.length >= 20) throw new Error('That is as many address books as 0xtagger keeps.');
+    const chosen = cleanName(name, '');
+    if (chosen && taken(chosen)) throw new Error(`You already have an address book called ${chosen}.`);
+    const host = where.kind === 'server' ? new URL(where.url) : null;
+    const names = !host ? ['Address book']
+      : isLoopback(host.hostname) ? ['Local server', host.host] : [host.hostname, host.host];
+    return { id: uuid(), name: chosen || freeName(names), storage: where };
+  }
+
   async function add({ name, storage: where }) {
     checkStorage(where);
-    const outcome = await serial(async () => {
-      // A server already in the books is one to open, not one to add again —
-      // asked here, inside the queue, because two views asking at once would
-      // otherwise both find nothing and both make a book for the same server.
-      if (where.kind === 'server') {
-        const already = books.find(other => other.storage.url === where.url);
-        if (already) {
-          // A link pasted for a server already here is its key being replaced,
-          // which is the only reason to paste one twice. Reopening the old key
-          // would walk straight back into the refusal that prompted it.
-          if (already.storage.token !== where.token) {
-            // A replacement key replaces nothing until it opens the book.
-            // Writing one down first would break a connection that worked.
-            await server({ storage: where }).load();
-            books = books.map(item => (item.id === already.id ? { ...item, storage: where } : item));
-            await saveBooks();
-          }
-          return { book: already.id, opened: true };
-        }
+    return serial(async () => {
+      // Check and open in one queued operation so another view can neither
+      // duplicate this server nor have its later selection undone.
+      const existing = where.kind === 'server' && books.find(item =>
+        item.storage.kind === 'server' && item.storage.url === where.url);
+      if (existing && existing.storage.token === where.token) {
+        await open(existing);
+      } else {
+        const item = existing ? { ...existing, storage: where } : newBook(name, where);
+        const next = existing ? books.map(book => book === existing ? item : book) : [...books, item];
+        await open(item, next, { connect: where.kind === 'server' });
       }
-      if (books.length >= 20) throw new Error('That is as many address books as 0xtagger keeps.');
-      const chosen = cleanName(name, '');
-      if (chosen && taken(chosen)) throw new Error(`You already have an address book called ${chosen}.`);
-      const host = where.kind === 'server' ? new URL(where.url) : null;
-      const names = !host ? ['Address book']
-        : isLoopback(host.hostname) ? ['Local server', host.host] : [host.hostname, host.host];
-      const item = { id: uuid(), name: chosen || freeName(names), storage: where };
-      const candidate = server(item);
-      const answer = candidate ? await candidate.load() : { records: [], mark: null };
-      let held = answer.records;
-      if (held.length || !candidate) ({ records: held, revision } = await local.write(item.id, held));
-      books = [...books, item];
-      came = leaving();
-      active = item.id;
-      remote = candidate;
-      error = null;
-      needsRefresh = false;
-      unreadable = false;
-      // The new book was just read to make it; reading it again proves nothing.
-      records = held;
-      mark = answer.mark;
-      pulledAt = now();
-      syncedAt = candidate ? now() : null;
-      await saveBooks();
-      await saveSync();
       changed();
-      return { book: item.id };
+      return existing ? { book: active, opened: true } : { book: active };
     });
-    // Opening is its own queued step: it cannot run inside the one above
-    // without waiting on a queue it is already holding.
-    if (outcome.opened) await use(outcome.book);
-    return outcome;
   }
 
   function rename(id, name) {
@@ -288,8 +273,10 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
       if (!item) throw new Error('That address book is gone.');
       const chosen = cleanName(name, item.name);
       if (taken(chosen, id)) throw new Error(`You already have an address book called ${chosen}.`);
-      item.name = chosen;
-      await saveBooks();
+      if (chosen === item.name) return {};
+      const next = books.map(book => book === item ? { ...book, name: chosen } : book);
+      await storage.set({ books: next });
+      books = next;
       changed();
       return {};
     });
@@ -302,12 +289,24 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
       const item = entry(id);
       if (!item) throw new Error('That address book is gone.');
       if (books.length === 1) throw new Error('0xtagger keeps at least one address book.');
-      books = books.filter(other => other.id !== id);
-      ({ revision } = await local.write(id, [], { replace: true }));
-      await storage.remove([syncKey(id)]);
-      if (active === id) await open(books[0].id);
-      await saveBooks();
-      changed();
+      // Never erase device records if the book list cannot be saved.
+      const previous = books, selected = entry(active);
+      const next = books.filter(other => other.id !== id);
+      if (active === id) await open(next[0], next);
+      else {
+        await storage.set({ books: next });
+        books = next;
+      }
+      try {
+        ({ revision } = await local.write(id, [], { replace: true }));
+      } catch (failure) {
+        // IndexedDB rolled back the deletion. Restore access to those rows.
+        await open(selected, previous);
+        throw failure;
+      } finally {
+        changed();
+      }
+      if (item.storage.kind === 'server') await storage.remove([syncKey(id)]);
       return {};
     });
   }
