@@ -4,10 +4,15 @@ const MAX_TAGS = 32;
 const MAX_TAG_LENGTH = 80;
 export const MAX_DESCRIPTION_LENGTH = 1024;
 
+// The server counts Unicode code points. Only strings near the limit
+// need a second count because a character uses one or two UTF-16 units.
+const tooLong = (text, limit) => text.length > limit && (text.length > 2 * limit || [...text].length > limit);
+
 export function normalizeDescription(value = '') {
+  if (value === '') return '';
   if (typeof value !== 'string') throw new Error('Descriptions must be plain text.');
   const text = value.replace(/\r\n?/g, '\n').trim();
-  if ([...text].length > MAX_DESCRIPTION_LENGTH || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]/u.test(text)) {
+  if (tooLong(text, MAX_DESCRIPTION_LENGTH) || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]/u.test(text)) {
     throw new Error(`Descriptions must contain at most ${MAX_DESCRIPTION_LENGTH} characters and no control characters except tabs and line breaks.`);
   }
   return text;
@@ -105,18 +110,20 @@ export function normalizeScope(value) {
 
 export function normalizeTags(values) {
   if (!Array.isArray(values) || values.length > MAX_TAGS) throw new Error(`Use at most ${MAX_TAGS} tags.`);
-  const seen = new Set();
-  return values.map(value => {
+  const tags = [];
+  const seen = values.length > 1 ? new Set() : null;
+  for (const value of values) {
     if (typeof value !== 'string') throw new Error('Tags must be plain text.');
     const tag = value.trim();
-    // Counted in characters, as the server counts them: a name in emoji is
-    // two UTF-16 units a character, and a book the server accepted has to load.
-    if (!tag || [...tag].length > MAX_TAG_LENGTH || /[\x00-\x1f\x7f\ud800-\udfff]/u.test(tag)) throw new Error(`Tags must contain 1–${MAX_TAG_LENGTH} characters.`);
-    const key = tag.toLocaleLowerCase();
-    if (seen.has(key)) throw new Error('Each tag in a list must be distinct.');
-    seen.add(key);
-    return tag;
-  });
+    if (!tag || tooLong(tag, MAX_TAG_LENGTH) || /[\x00-\x1f\x7f\ud800-\udfff]/u.test(tag)) throw new Error(`Tags must contain 1–${MAX_TAG_LENGTH} characters.`);
+    if (seen) {
+      const key = tag.toLowerCase();
+      if (seen.has(key)) throw new Error('Each tag in a list must be distinct.');
+      seen.add(key);
+    }
+    tags.push(tag);
+  }
+  return tags;
 }
 
 // A source identifies the adapter or agent that first supplied the name.
@@ -214,7 +221,9 @@ export function validateRecord(value) {
   if (typeof value?.version !== 'string' || !value.version || value.version.length > 128) {
     throw new Error('The API returned an invalid record.');
   }
-  return { ...entryOf(value), version: value.version };
+  const record = entryOf(value);
+  record.version = value.version;
+  return record;
 }
 
 export function recordKey(address, scope = 'global') {

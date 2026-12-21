@@ -1392,7 +1392,7 @@ test('a book never offers to copy from itself, nor from one that is gone', async
 test('descriptions are sparse, bounded Unicode text and never silently truncated', () => {
   assert.equal(normalizeDescription('  Context\r\n\tEvidence  '), 'Context\n\tEvidence');
   assert.equal(normalizeDescription('😀'.repeat(1024)).length, 2048);
-  for (const value of ['x'.repeat(1025), 'bad\x00text', 'bad\ud800text', null, 2]) {
+  for (const value of ['x'.repeat(1025), '😀'.repeat(1025), 'bad\x00text', 'bad\ud800text', null, 2]) {
     assert.throws(() => normalizeDescription(value));
   }
   const plain = { address, scope: 'global', tags: ['Token'], version: 'one' };

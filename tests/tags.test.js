@@ -15,6 +15,11 @@ for (const { name, tags, stored } of cases) {
   });
 }
 
+test('a missing tag cannot stand in for a name in a stored record', () => {
+  const record = { address: '0x' + 'ab'.repeat(20), scope: 'global', tags: Array(1), version: 'one' };
+  assert.throws(() => validateSnapshot({ records: [record] }), /plain text/);
+});
+
 const sources = JSON.parse(readFileSync(new URL('./fixtures/sources.json', import.meta.url), 'utf8'));
 
 for (const { source, valid } of sources) {
