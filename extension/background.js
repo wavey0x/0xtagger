@@ -17,6 +17,7 @@ function siteOrigin(value) {
   if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Enable an ordinary web page.');
   return url.origin;
 }
+const tabOrigin = tab => /^https?:/.test(tab.url) ? siteOrigin(tab.url) : null;
 const scriptId = origin => 'site-' + [...origin].map(char => char.charCodeAt(0).toString(16)).join('');
 
 const siteScript = origin => ({
@@ -87,9 +88,8 @@ async function attach(tabId, origin) {
   await chrome.scripting.insertCSS({ target, files: css });
   await chrome.scripting.executeScript({ target, files: js });
 }
-async function refreshAction(tabId) {
-  const tab = await chrome.tabs.get(tabId);
-  const origin = tab.url && /^https?:/.test(tab.url) ? siteOrigin(tab.url) : null;
+async function refreshAction(tab) {
+  const tabId = tab.id, origin = tabOrigin(tab);
   if (!origin || !sites[origin]) return updateAction(tabId, null);
   // Recover live status after a worker restart without scanning the page again.
   const result = await send(tabId, { type: 'Status' });
@@ -111,7 +111,7 @@ async function enableSite(origin) {
   await chrome.storage.local.set({ sites });
   await chrome.scripting.registerContentScripts([siteScript(origin)]);
   for (const tab of await chrome.tabs.query({})) {
-    if (!tab.discarded && tab.url && /^https?:/.test(tab.url) && siteOrigin(tab.url) === origin) {
+    if (!tab.discarded && tabOrigin(tab) === origin) {
       attach(tab.id, origin).catch(() => {});
     }
   }
@@ -122,7 +122,7 @@ async function disableSite(origin) {
   await chrome.storage.local.set({ sites });
   await chrome.scripting.unregisterContentScripts({ ids: [scriptId(origin)] });
   for (const tab of await chrome.tabs.query({})) {
-    if (tab.url && /^https?:/.test(tab.url) && siteOrigin(tab.url) === origin) {
+    if (tabOrigin(tab) === origin) {
       await send(tab.id, { type: 'Disable' }, {}); await updateAction(tab.id, null);
     }
   }
@@ -168,7 +168,7 @@ function broadcast(state, changes) {
   chrome.runtime.sendMessage(message).catch(() => {});
   if (!Object.keys(sites).length) return;
   chrome.tabs.query({}).then(tabs => {
-    const enabled = tabs.filter(tab => tab.url && sites[new URL(tab.url).origin]);
+    const enabled = tabs.filter(tab => sites[tabOrigin(tab)]);
     if (!enabled.length) return;
     const pageMessage = changes
       ? { ...message, changes: changes.map(pageRecord) }
@@ -214,7 +214,7 @@ async function handle(message, sender) {
     const tabId = view ? message.tabId : sender.tab.id;
     // A busy tab must never hold up search or the site switch. Its status
     // reaches the open popup through TabHealth when the tab answers.
-    if (view && tabId && !health.has(tabId)) refreshAction(tabId).catch(() => {});
+    if (view && tabId && !health.has(tabId)) chrome.tabs.get(tabId).then(refreshAction).catch(() => {});
     const state = store.state();
     return { state: view ? state : pageState(state), enabled: Boolean(page), look, ...(view ? { sites } : {}), health: health.get(tabId) || null };
   }
@@ -233,7 +233,7 @@ async function handle(message, sender) {
     const value = { adapter: String(message.adapter).slice(0, 40), status: message.status,
       imports: Boolean(message.imports), origin: siteOrigin(sender.url) };
     const tab = await chrome.tabs.get(sender.tab.id);
-    if (!tab.url || siteOrigin(tab.url) !== value.origin) return {};
+    if (tabOrigin(tab) !== value.origin) return {};
     await updateAction(sender.tab.id, value);
     return {};
   }
@@ -287,7 +287,7 @@ async function handle(message, sender) {
       look = choice;
       const tabs = await chrome.tabs.query({});
       for (const tab of tabs) {
-        if (tab.url && /^https?:/.test(tab.url) && sites[new URL(tab.url).origin]) send(tab.id, { type: 'Look', look }, {});
+        if (sites[tabOrigin(tab)]) send(tab.id, { type: 'Look', look }, {});
       }
     });
     return writingLook;
@@ -333,12 +333,20 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 });
 chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'sync') ready.then(() => store.heartbeat()).catch(() => {}); });
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  ready.then(() => { if (tab?.id && sites[siteOrigin(tab.url)]) return send(tab.id, { type: 'OpenEditor', selection: info.selectionText, link: info.linkUrl }, { frameId: info.frameId || 0 }); }).catch(() => {});
+  ready.then(() => {
+    if (tab?.id && sites[tabOrigin(tab)]) {
+      return send(tab.id, { type: 'OpenEditor', selection: info.selectionText, link: info.linkUrl }, { frameId: info.frameId || 0 });
+    }
+  }).catch(() => {});
 });
 chrome.tabs.onRemoved.addListener(tabId => health.delete(tabId));
-chrome.tabs.onUpdated.addListener((tabId, change) => {
-  if (change.url || change.status === 'loading') updateAction(tabId, null).catch(() => {});
-  if (change.status === 'complete') ready.then(() => refreshAction(tabId)).catch(() => {});
+chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+  // Chrome already uses our idle defaults on ordinary navigations. Only
+  // clear status we set and only probe pages where tagging is enabled.
+  if (health.has(tabId) && (change.url || change.status === 'loading')) updateAction(tabId, null).catch(() => {});
+  if (change.status === 'complete' && tab.url) ready.then(() => {
+    if (sites[tabOrigin(tab)] && !health.has(tabId)) return refreshAction(tab);
+  }).catch(() => {});
 });
 chrome.permissions.onAdded.addListener(() => { ready.then(finishPendingSite).catch(() => {}); });
 chrome.permissions.onRemoved.addListener(() => {
@@ -351,7 +359,7 @@ chrome.permissions.onRemoved.addListener(() => {
     await chrome.storage.local.set({ sites });
     for (const tab of await chrome.tabs.query({})) {
       await send(tab.id, { type: 'Recheck' }, {});
-      await refreshAction(tab.id);
+      await refreshAction(tab);
     }
   }).catch(() => {});
 });
