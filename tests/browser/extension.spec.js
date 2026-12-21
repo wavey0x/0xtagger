@@ -854,6 +854,11 @@ test('installed extension: a file is reviewed before it lands, and a page cannot
     await expect(book.locator('#review')).toBeHidden();
     await expect(book.locator('#message')).toHaveText('2 files. Drop one book at a time.');
 
+    await book.locator('#import-file').setInputFiles({ name: 'invalid.csv', mimeType: 'text/csv',
+      buffer: Buffer.concat([Buffer.from(`${other},Caf`), Buffer.from([0xe9])]) });
+    await expect(book.locator('#message')).toContainText('UTF-8');
+    await expect(book.locator('#review')).toBeHidden();
+
     // Safe's signer export: no header, no network, and a signer nobody named.
     const file = [`${address},Safe calls it this`, `${other},dudesahn`, `${'0x' + 'ef'.repeat(20)},`].join('\n');
     await book.locator('#import-file').setInputFiles({ name: '1-signers.csv', mimeType: 'text/csv', buffer: Buffer.from(file) });

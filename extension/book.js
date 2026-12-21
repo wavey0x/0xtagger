@@ -677,14 +677,16 @@ async function openFile(file) {
   const book = state.activeBook;
   reading++;
   try {
-    const text = await file.text();
+    const data = await file.arrayBuffer();
     if (book !== state.activeBook || state.readOnly) return tell('The address book changed. Open the file again to review it.');
     if (pending || busy) return tell('Finish the current import before opening another file.');
+    let text;
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(data); }
+    catch { return tell('Save the file as UTF-8 and import it again.'); }
     const { records, unnamed } = readBookFile(text);
     review(records, { unnamed, what: file.name });
-  } catch (error) {
-    tell(error instanceof SyntaxError ? 'That file is not a 0xtagger export or a Safe address book.' : error);
-  } finally { reading--; }
+  } catch (error) { tell(error); }
+  finally { reading--; }
 }
 $('#import').onclick = () => { closeOptions(); choosingFile = true; $('#import-file').click(); };
 $('#import-file').oncancel = () => { choosingFile = false; };

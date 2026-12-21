@@ -314,29 +314,38 @@ export function writeBookFile(records) {
 // say the same things: an address, the tags for it, and the network those tags
 // belong to. Reading them here keeps file formats out of the views.
 const SAFE_COLUMNS = ['address', 'name', 'chainId'];
+const UNKNOWN_FILE = 'That file is not a 0xtagger export or a Safe address book.';
 
 // RFC 4180 fields: commas and newlines survive inside quotes, and a doubled
 // quote is a literal one. A name people typed is allowed to contain both.
-function csvRows(text) {
-  const rows = [];
-  let row = [];
-  let field = '';
+function* csvRows(text) {
+  let cells = [], start = 0, number = 1;
   let quoted = false;
-  for (let at = 0; at < text.length; at += 1) {
-    const character = text[at];
-    if (quoted) {
-      if (character !== '"') field += character;
-      else if (text[at + 1] === '"') { field += '"'; at += 1; }
-      else quoted = false;
-    } else if (character === '"') quoted = true;
-    else if (character === ',') { row.push(field); field = ''; }
-    else if (character === '\n' || character === '\r') {
-      if (character === '\r' && text[at + 1] === '\n') at += 1;
-      row.push(field); rows.push(row); row = []; field = '';
-    } else field += character;
+  const badQuotes = () => new Error(`Row ${number} has invalid CSV quotes.`);
+  for (let at = 0; at <= text.length; at++) {
+    const char = at === text.length ? '\n' : text[at];
+    if (char === '"') {
+      if (quoted && text[at + 1] === '"') { at++; continue; }
+      if (!quoted && text.slice(start, at).trim()) throw badQuotes();
+      quoted = !quoted;
+      continue;
+    }
+    if (quoted || (char !== ',' && char !== '\r' && char !== '\n')) continue;
+    let field = text.slice(start, at).trim();
+    if (field.startsWith('"')) {
+      if (!field.endsWith('"')) throw badQuotes();
+      field = field.slice(1, -1).replaceAll('""', '"').trim();
+    }
+    cells.push(field);
+    if (char !== ',') {
+      if (cells.some(Boolean)) yield { number, cells };
+      number++;
+      cells = [];
+      if (char === '\r' && text[at + 1] === '\n') at++;
+    }
+    start = at + 1;
   }
-  if (field || row.length) { row.push(field); rows.push(row); }
-  return rows.filter(cells => cells.some(cell => cell.trim()));
+  if (quoted) throw badQuotes();
 }
 
 // Returns the records a file names, and how many rows named an address but no
@@ -344,43 +353,37 @@ function csvRows(text) {
 // is not a broken file either, and the reader is told how many it passed over.
 export function readBookFile(text) {
   // A byte-order mark is what a spreadsheet leaves behind; it is not content.
-  const body = text.replace(/^﻿/, '').trimStart();
+  const body = text.trimStart();
+  if (body.startsWith('[')) throw new Error(UNKNOWN_FILE);
   if (body.startsWith('{')) {
-    const { records } = JSON.parse(body);
+    let records;
+    try { ({ records } = JSON.parse(body)); }
+    catch { throw new Error(UNKNOWN_FILE); }
     if (!Array.isArray(records)) throw new Error('That file is not an address book.');
     // The position in this file identifies each Leave out decision. Two
     // imported records cannot share it, even if both include a "row" field.
     for (const record of records) if (record && typeof record === 'object') delete record.row;
     return { records, unnamed: 0 };
   }
-  const rows = csvRows(body);
-  // A signer export opens on data rather than on column names, and nothing else
-  // begins with a whole address, so the first cell settles which file this is.
-  const headerless = Boolean(parseAddress(rows[0]?.[0]?.trim()));
-  if (!headerless) {
-    const header = rows.shift();
-    if (!header || header.length !== SAFE_COLUMNS.length ||
-        !SAFE_COLUMNS.every((column, at) => header[at].trim() === column)) {
-      throw new Error('That file is not a 0xtagger export or a Safe address book.');
+  const records = [];
+  let width = 0, unnamed = 0;
+  for (const { number, cells } of csvRows(text)) {
+    const [address, name, chain] = cells;
+    if (!width) {
+      if (parseAddress(address)) width = 2; // Safe signer export.
+      else if (cells.length === SAFE_COLUMNS.length && SAFE_COLUMNS.every((key, i) => cells[i] === key)) {
+        width = SAFE_COLUMNS.length;
+        continue;
+      } else throw new Error(UNKNOWN_FILE);
     }
+    // Never guess whether an extra comma belongs to the name or the chain.
+    if (cells.length !== width) throw new Error(`Row ${number} must have ${width} CSV columns.`);
+    if (!name) { unnamed++; continue; }
+    records.push({ row: number, source: 'safe:address-book', address, tags: [name],
+      scope: chain ? `eip155:${chain}` : 'global' });
   }
-  const records = rows.map(([address, name, chain], at) => ({
-    // Both of Safe's files are Safe's own address book, however they are laid
-    // out, so a record read from one says where it came from.
-    source: 'safe:address-book',
-    // The line a spreadsheet shows this on, carried so that dropping an unnamed
-    // row above a broken one cannot renumber the complaint about the broken one.
-    row: at + (headerless ? 1 : 2),
-    address: address?.trim(),
-    tags: [name?.trim()],
-    // Safe names one chain per address-book row, and names none for an address
-    // kept everywhere. A signer export names none at all, because a signer is a
-    // person rather than a deployment: which networks they stand on is the
-    // reader's choice to make, not ours to infer from the file it came in.
-    scope: !headerless && chain?.trim() ? `eip155:${chain.trim()}` : 'global',
-  }));
-  const named = records.filter(record => record.tags[0]);
-  return { records: named, unnamed: records.length - named.length };
+  if (!width) throw new Error(UNKNOWN_FILE);
+  return { records, unnamed };
 }
 
 // Only valid rows claim an address and scope. The receiving book assigns versions.

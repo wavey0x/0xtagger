@@ -1011,6 +1011,26 @@ test('a Safe signer export reads without a header, on every network', async () =
     [[address, 'global', 'dudesahn'], [third, 'global', 'Smith, A']].sort());
 });
 
+test('a damaged Safe CSV cannot turn a chain-specific name into a global one or truncate it', () => {
+  const header = 'address,name,chainId\n';
+  for (const input of [
+    `${address},Treasury,1`,
+    header + `${address},Treasury`,
+    header + `${address},Treasury,1,137`,
+    header + `${address},"Treasury,1`,
+    header + `${address},"Treasury" West,1`,
+    header + `${address},Treas"ury",1`,
+  ]) assert.throws(() => readBookFile(input), /Row [12]/);
+});
+
+test('quoted names and spreadsheet row numbers survive blank and unnamed rows', () => {
+  const text = ['address,name,chainId', '', `${other},,1`, `${address},"Ops ""EU"", West",1`, '', 'bad,Name,1'].join('\r\n');
+  const { records, unnamed } = readBookFile(text);
+  assert.equal(unnamed, 1);
+  assert.deepEqual(records[0], { address, scope: 'eip155:1', tags: ['Ops "EU", West'], row: 4, source: 'safe:address-book' });
+  assert.deepEqual(reviewImport(records).invalid.map(item => item.row), [6]);
+});
+
 // Skipping a blank name must not make a malformed named row acceptable, and
 // the row it complains about is the one a spreadsheet shows, not the one left
 // after the blanks were dropped.
