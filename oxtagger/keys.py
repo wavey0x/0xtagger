@@ -1,12 +1,12 @@
 """Local administration of one book's API keys. The server stores only verifiers."""
 
 import argparse
-from contextlib import closing
-from hashlib import sha256
-from pathlib import Path
 import re
 import secrets
 import sqlite3
+from contextlib import closing
+from hashlib import sha256
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from .data import data_directory, initialize
@@ -27,7 +27,7 @@ def validated_book_url(raw: str) -> str:
         raise Unconfigured("Use a book URL without spaces or special characters.")
     try:
         parts = urlsplit(raw)
-        parts.port  # Raises on a port that is not a number, or out of range.
+        _ = parts.port  # Access validates the port number and range.
     except ValueError as error:
         raise Unconfigured("Check the book URL's host and port.") from error
     if "#" in raw or "?" in raw or parts.username is not None:

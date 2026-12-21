@@ -1,8 +1,6 @@
 """Manage a private book. An unreadable book is never reported as an unnamed address."""
 
 import argparse
-from http.client import HTTPException
-from itertools import chain
 import json
 import os
 import sqlite3
@@ -10,11 +8,23 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+from http.client import HTTPException
+from itertools import chain
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .data import ADDRESS, CHAIN, MAX_CHANGES, MAX_TAGS, InvalidBook, clean_description, clean_tag, readable
-from .keys import KEY, LOOPBACK, Unconfigured, main as manage_keys, parse_link, validated_book_url
+from .data import (
+    ADDRESS,
+    CHAIN,
+    MAX_CHANGES,
+    MAX_TAGS,
+    InvalidBook,
+    clean_description,
+    clean_tag,
+    readable,
+)
+from .keys import KEY, LOOPBACK, Unconfigured, parse_link, validated_book_url
+from .keys import main as manage_keys
 
 PROG = "0xtagger"
 TIMEOUT = 10
@@ -295,7 +305,7 @@ def report(rows: list[dict], book: str, as_json: bool) -> None:
         return
     names = [" · ".join([row["label"], *row["tags"]]) if row["found"] else "" for row in rows]
     width = max(map(len, names))
-    for row, name in zip(rows, names):
+    for row, name in zip(rows, names, strict=True):
         line = f"{short(row['address'])}  "
         if not row["found"]:
             line += "— not in your book"
@@ -531,7 +541,7 @@ def add(argv: list[str]) -> int:
             answer = body.get("results") if isinstance(body, dict) else None
             if (not isinstance(answer, list) or len(answer) != len(pending)
                     or not all(confirmed(result, item)
-                               for result, item in zip(answer, pending))):
+                               for result, item in zip(answer, pending, strict=True))):
                 problem = "the book did not confirm every tag; whether the write landed is unknown"
             else:
                 results = answer
@@ -619,7 +629,7 @@ def edit_existing(items, as_json, *, description=None):
             saved = body.get("records") if isinstance(body, dict) else None
             if not isinstance(saved, list) or len(saved) != len(changes):
                 raise Unavailable("the book did not confirm every change")
-            for row, change in zip(saved, changes):
+            for row, change in zip(saved, changes, strict=True):
                 scopes = records[change["address"]]
                 previous = scopes[change["scope"]]
                 if (not readable(row) or any(row[k] != change[k] for k in ("address", "scope", "tags"))

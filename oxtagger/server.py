@@ -1,30 +1,42 @@
 """An API-key-authenticated SQLite address book."""
 
 import argparse
-from contextlib import closing, contextmanager
-from functools import lru_cache
-from hashlib import sha256
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import sqlite3
 import sys
+from contextlib import closing, contextmanager
+from functools import lru_cache
+from hashlib import sha256
+from pathlib import Path
 from time import time
 from typing import Annotated
 
-from .data import (ADDRESS, MAX_CHANGES, MAX_TAGS, SCOPE, SOURCE, InvalidBook,
-                   clean_description, clean_tag, data_directory, distinct, initialize, record)
-from .keys import DEFAULT_PORT, KEY, LOCAL_URL, LOOPBACK, digest
 import oxtagger_ui
-
+import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AfterValidator, BaseModel, Field
-import uvicorn
+
+from .data import (
+    ADDRESS,
+    MAX_CHANGES,
+    MAX_TAGS,
+    SCOPE,
+    SOURCE,
+    InvalidBook,
+    clean_description,
+    clean_tag,
+    data_directory,
+    distinct,
+    initialize,
+    record,
+)
+from .keys import DEFAULT_PORT, KEY, LOCAL_URL, LOOPBACK, digest
 
 # FileResponse needs the directory containing the assets, including in editable installs.
 WEB_ROOT = next(Path(path) for path in oxtagger_ui.__path__ if Path(path).is_dir())
@@ -149,7 +161,7 @@ def create_app(database: str | Path) -> FastAPI:
                 raise HTTPException(503, "The book is busy. Refresh and try again.") from error
             raise
 
-    bearer = HTTPBearer(auto_error=False)
+    Credentials = Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]
 
     # Sessions are disposable. Look up the original key on *every* request
     # so revocation and role changes apply without restarting the server.
@@ -160,7 +172,7 @@ def create_app(database: str | Path) -> FastAPI:
             expires_at INTEGER NOT NULL
         )""")
 
-    def key_role(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> str:
+    def key_role(request: Request, credentials: Credentials) -> str:
         if credentials and KEY.fullmatch(credentials.credentials):
             with transaction() as connection:
                 row = connection.execute("SELECT role FROM api_keys WHERE digest = ?",
@@ -177,7 +189,9 @@ def create_app(database: str | Path) -> FastAPI:
                 return row["role"]
         raise HTTPException(401, "A valid book key is required.", headers={"WWW-Authenticate": "Bearer"})
 
-    def require_writer(role: str = Depends(key_role)) -> None:
+    BookRole = Annotated[str, Depends(key_role)]
+
+    def require_writer(role: BookRole) -> None:
         if role != "writer":
             raise HTTPException(403, "This key has read-only access.")
 
@@ -202,7 +216,7 @@ def create_app(database: str | Path) -> FastAPI:
         return JSONResponse({"detail": str(error)}, status_code=500)
 
     @app.post("/tags/session")
-    def remember(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
+    def remember(request: Request, credentials: Credentials):
         if (not credentials or not KEY.fullmatch(credentials.credentials)
                 or request.headers.get(SESSION_HEADER) != "create"
                 or request.headers.get("sec-fetch-site", "same-origin") != "same-origin"):
@@ -236,7 +250,7 @@ def create_app(database: str | Path) -> FastAPI:
         return response
 
     @app.get("/tags")
-    def read_book(request: Request, role: str = Depends(key_role)):
+    def read_book(request: Request, role: BookRole):
         with transaction() as db:
             headers = {"ETag": mark_of(db), "X-0xtagger-Role": role}
             if request.headers.get("if-none-match") == headers["ETag"]:

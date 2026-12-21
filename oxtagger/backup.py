@@ -1,13 +1,13 @@
 """Private SQLite snapshots, including the book's named key verifiers."""
 
 import argparse
-from contextlib import closing
 import os
-from pathlib import Path
 import shutil
 import sqlite3
 import sys
 import tempfile
+from contextlib import closing
+from pathlib import Path
 
 from .data import check_book, data_directory, record
 

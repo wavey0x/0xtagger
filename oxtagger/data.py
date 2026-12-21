@@ -1,12 +1,12 @@
 """The record format shared by the CLI, SQLite and the HTTP API."""
 
-from contextlib import closing
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import sqlite3
+from contextlib import closing
+from pathlib import Path
 
 ADDRESS = re.compile(r"0x[0-9a-f]{40}", re.IGNORECASE)
 CHAIN = re.compile(r"[1-9][0-9]{0,19}")
