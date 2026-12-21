@@ -29,10 +29,10 @@ const settled = transaction => new Promise((resolve, reject) => {
 export function createRecords({ indexedDB: factory = globalThis.indexedDB, keyRange = globalThis.IDBKeyRange } = {}) {
   const book = id => keyRange.bound([id], [id, []]);
 
-  // One connection, kept for as long as this worker lives. A failed open is
-  // not remembered, so a later attempt is a fresh one rather than the same
-  // refusal handed back forever.
+  // Share a single open request. A failed open or an unexpected browser
+  // close lets the next operation open a fresh connection.
   let opening = null;
+  const forget = () => { opening = null; };
   function open() {
     if (!opening) {
       opening = new Promise((resolve, reject) => {
@@ -41,10 +41,13 @@ export function createRecords({ indexedDB: factory = globalThis.indexedDB, keyRa
           request.result.createObjectStore(RECORDS, { keyPath: ['book', 'scope', 'address'] });
           request.result.createObjectStore(META, { keyPath: 'key' });
         };
-        request.onsuccess = () => resolve(request.result);
+        request.onsuccess = () => {
+          request.result.onclose = forget;
+          resolve(request.result);
+        };
         request.onerror = () => reject(request.error);
       });
-      opening.catch(() => { opening = null; });
+      opening.catch(forget);
     }
     return opening;
   }

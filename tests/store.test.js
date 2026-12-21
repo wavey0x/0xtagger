@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { IDBFactory, IDBKeyRange as FakeKeyRange } from 'fake-indexeddb';
+import { IDBFactory, IDBKeyRange as FakeKeyRange, forceCloseDatabase } from 'fake-indexeddb';
 import { createRecords } from '../extension/records.js';
 import { createStore } from '../extension/store.js';
 import { applyChange, normalizeAPI, normalizeDescription, parseConnectLink, readBookFile, writeBookFile, reviewImport, sourceName, validateRecord } from '../extension/shared.js';
@@ -112,6 +112,25 @@ test('a device book survives a restart and removing every name deletes the recor
   assert.deepEqual(resumed.state().records.map(entry => entry.tags[0]), ['Treasury']);
   await write(resumed, [], { version });
   assert.deepEqual(resumed.state().records, []);
+});
+
+test('a browser closing the database connection does not strand an open book', async () => {
+  const factory = new IDBFactory();
+  let database;
+  const indexedDB = {
+    open(...args) {
+      const request = factory.open(...args);
+      request.addEventListener('success', () => { database = request.result; });
+      return request;
+    },
+  };
+  const local = createRecords({ indexedDB, keyRange: FakeKeyRange });
+  const [record] = (await local.write('book', [{ address, scope: 'global', tags: ['Keep'] }])).records;
+  const closed = new Promise(resolve => database.addEventListener('close', resolve, { once: true }));
+  forceCloseDatabase(database);
+  await closed;
+  await local.save('book', [{ ...record, tags: ['Changed'] }]);
+  assert.deepEqual((await local.load('book')).records.map(item => item.tags), [['Changed']]);
 });
 
 test('a stale version is refused rather than quietly overwriting the newer names', async () => {
