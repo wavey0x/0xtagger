@@ -362,6 +362,39 @@ test('a failed device deletion leaves the book available to retry', async () => 
   }
 });
 
+test('a restart finishes an interrupted removal and keeps every other book', async () => {
+  const { make } = harness();
+  const local = createRecords({ indexedDB: new IDBFactory(), keyRange: FakeKeyRange });
+  const first = make(local);
+  await first.init();
+  await write(first, ['First']);
+  const kept = [first.state().activeBook];
+  const { book: removed } = await first.add({ storage: { kind: 'device' } });
+  await write(first, ['Removed']);
+  kept.push((await first.add({ storage: { kind: 'device' } })).book);
+  await write(first, ['Last']);
+  const snapshot = ids => Promise.all(ids.map(async id => {
+    const { records, sync } = await local.load(id);
+    return { records, sync };
+  }));
+  const before = await snapshot(kept);
+
+  // The worker stops once the book list is saved, before the rows are deleted.
+  await new Promise(stopped => {
+    const dying = make({ ...local, write: () => { stopped(); return new Promise(() => {}); } });
+    dying.init().then(() => dying.remove(removed));
+  });
+  // Leftovers can sort before, between or after the known books.
+  const lost = ['', removed, 'zzz'];
+  for (const id of lost) {
+    await local.write(id, [{ address, scope: 'global', tags: ['Lost'] }], { sync: { mark: '"1"', syncedAt: 1 } });
+  }
+
+  await make(local).init();
+  assert.deepEqual(await snapshot(lost), lost.map(() => ({ records: [], sync: undefined })));
+  assert.deepEqual(await snapshot(kept), before);
+});
+
 // Nobody calls their own computer 127.0.0.1, so a book kept on it is named
 // for what it is. A book somewhere else is named for where that is.
 test('a server book is named for its host, and one kept here for being here', async () => {

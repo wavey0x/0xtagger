@@ -121,5 +121,21 @@ export function createRecords({ indexedDB: factory = globalThis.indexedDB, keyRa
     async write(id, wanted, options) {
       return commit(await begin(), id, wanted, options);
     },
+    // Delete the rows and ETag of every book not listed, by clearing the gaps
+    // between known books. In key order, any array sorts after any string.
+    async prune(ids) {
+      const transaction = await begin();
+      const records = transaction.objectStore(RECORDS);
+      const meta = transaction.objectStore(META);
+      let from = [];
+      for (const id of [...ids].sort()) {
+        records.delete(keyRange.bound(from, [id], true, true));
+        from = [id, []];
+      }
+      records.delete(keyRange.bound(from, [[]], true, true));
+      const kept = new Set([REVISION, ...ids.map(syncKey)]);
+      for (const key of await wrap(meta.getAllKeys())) if (!kept.has(key)) meta.delete(key);
+      await settled(transaction);
+    },
   };
 }

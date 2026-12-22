@@ -187,6 +187,9 @@ export function createStore({ storage, local, hostedBook, fetch: fetcher, notify
       active = saved.activeBook;
     }
     await open(entry(active));
+    // A removal can stop after the book list is saved but before its records
+    // are deleted. Finish it now; a failure here waits for the next start.
+    await local.prune(books.map(item => item.id)).catch(() => {});
   }
 
   function refresh() {
