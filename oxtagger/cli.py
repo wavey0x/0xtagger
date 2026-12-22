@@ -251,6 +251,8 @@ def read_lines(path: str | None):
         return
     try:
         if path == "-":
+            # Files drop a leading BOM while decoding; a pipe needs the same.
+            yield sys.stdin.readline().removeprefix("\ufeff")
             yield from sys.stdin
         else:
             with Path(path).open(encoding="utf-8-sig") as source:

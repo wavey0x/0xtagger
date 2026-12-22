@@ -1,6 +1,7 @@
 """The one command: where it finds the book, what may write to it, and the
 refusal to let an outage read as an answer."""
 
+import io
 import json
 import subprocess
 import sys
@@ -382,6 +383,14 @@ def test_file_additions_preserve_first_spelling_and_separators_in_names(book, tm
     assert {key: record['tags'] for key, record in held(book).items()} == {
         (ADDRESS, 'global'): ['Payroll', 'Vault = #2'],
         (OTHER, 'global'): ['Legal']}
+
+
+def test_piped_additions_accept_a_leading_byte_order_mark(book, monkeypatch):
+    piped = f'{ADDRESS} Treasury\n{OTHER} Payroll\n'.encode('utf-8-sig')
+    monkeypatch.setattr('sys.stdin', io.TextIOWrapper(io.BytesIO(piped), encoding='utf-8'))
+    assert cli.add(['--file', '-']) == 0
+    assert {key: record['tags'] for key, record in held(book).items()} == {
+        (ADDRESS, 'global'): ['Treasury'], (OTHER, 'global'): ['Payroll']}
 
 
 def test_unreadable_file_stops_the_whole_batch_before_writing(book, tmp_path):
